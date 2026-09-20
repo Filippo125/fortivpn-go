@@ -16,7 +16,7 @@ CPPFLAGS="-I$openssl_dir/include" LDFLAGS="-L$openssl_dir/lib" ./configure \
  --prefix="$install_dir" --sysconfdir="$install_dir/etc" --with-piddir="$install_dir/run" \
  --disable-defaults --enable-charon --enable-ikev2 --enable-vici --enable-swanctl \
  --enable-kdf --enable-openssl --enable-random --enable-nonce --enable-pem --enable-pkcs1 \
- --enable-pubkey --enable-psk --enable-eap-identity --enable-eap-mschapv2 --enable-md4 \
+ --enable-pubkey --enable-eap-identity --enable-eap-mschapv2 --enable-md4 \
  --enable-socket-default --enable-kernel-pfroute --enable-libipsec --enable-kernel-libipsec
 make -j"$(sysctl -n hw.ncpu)"
 make install
