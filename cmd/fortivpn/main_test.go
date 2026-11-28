@@ -14,17 +14,21 @@ import (
 )
 
 func TestInspectAcceptsGatewayBeforeOptions(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("FORTIVPN_CONFIG", "")
 	var output bytes.Buffer
-	err := run([]string{"inspect", "vpn.example.test", "--username", "alice", "--password", "secret", "--timeout", "1ms"}, &output)
-	if err == nil || strings.Contains(err.Error(), "inspect requires") || strings.Contains(err.Error(), "provide --saml") {
+	err := run([]string{"debug", "sslvpn", "inspect", "vpn.example.test", "--username", "alice", "--password", "secret", "--timeout", "0s"}, &output)
+	if err == nil || err.Error() != "--timeout must be greater than zero" {
 		t.Fatalf("error = %v; flags after gateway were not parsed", err)
 	}
 }
 
 func TestInspectAcceptsGatewayAfterOptions(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("FORTIVPN_CONFIG", "")
 	var output bytes.Buffer
-	err := run([]string{"inspect", "--username", "alice", "--password", "secret", "--timeout", "1ms", "vpn.example.test"}, &output)
-	if err == nil || strings.Contains(err.Error(), "inspect requires") || strings.Contains(err.Error(), "provide --saml") {
+	err := run([]string{"debug", "sslvpn", "inspect", "--username", "alice", "--password", "secret", "--timeout", "0s", "vpn.example.test"}, &output)
+	if err == nil || err.Error() != "--timeout must be greater than zero" {
 		t.Fatalf("error = %v; gateway after flags was not parsed", err)
 	}
 }
@@ -36,8 +40,8 @@ func TestInspectReadsGatewayAndUsernameFromConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
-	err := run([]string{"inspect", "--config", path, "--password", "secret"}, &output)
-	if err == nil || strings.Contains(err.Error(), "requires a gateway") || strings.Contains(err.Error(), "provide --saml") {
+	err := run([]string{"debug", "sslvpn", "inspect", "--config", path, "--password", "secret", "--timeout", "0s"}, &output)
+	if err == nil || err.Error() != "--timeout must be greater than zero" {
 		t.Fatalf("error = %v; configuration defaults were not used", err)
 	}
 }
@@ -61,8 +65,8 @@ instances:
 		t.Fatal(err)
 	}
 	var output bytes.Buffer
-	err := run([]string{"inspect", "--config", path, "--instance", "employees/primary", "--password", "secret"}, &output)
-	if err == nil || strings.Contains(err.Error(), "--instance") || strings.Contains(err.Error(), "requires a gateway") || strings.Contains(err.Error(), "provide --saml") {
+	err := run([]string{"debug", "sslvpn", "inspect", "--config", path, "--instance", "employees/primary", "--password", "secret", "--timeout", "0s"}, &output)
+	if err == nil || err.Error() != "--timeout must be greater than zero" {
 		t.Fatalf("error = %v; selected instance defaults were not used", err)
 	}
 }

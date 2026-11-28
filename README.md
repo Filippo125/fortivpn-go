@@ -7,7 +7,7 @@ can create a native TUN interface to forward the allocated IPv4 and/or IPv6 traf
 ## Requirements
 
 - Go 1.25 or later to build from source.
-- macOS or Linux (Ubuntu 22.04+) for `tunnel connect` and `tun create`.
+- macOS or Linux (Ubuntu 22.04+) for `sslvpn connect` and `debug tun create`.
 - On Ubuntu, the `iproute2` package and the `/dev/net/tun` device must be
   available (both are normally present on a standard installation).
 - Administrator privileges for commands that create a TUN interface or install routes.
@@ -156,7 +156,7 @@ For interactive use, pass only the username. The client asks for the password
 without echoing it and prints one `*` for each typed character:
 
 ```sh
-go run ./cmd/fortivpn inspect vpn.example.com --username alice
+go run ./cmd/fortivpn debug sslvpn inspect vpn.example.com --username alice
 ```
 
 The prompt is:
@@ -169,7 +169,7 @@ Insert VPN Password: ********
 history and process inspection. For scripts, use `--password-stdin` instead:
 
 ```sh
-printf '%s\n' "$VPN_PASSWORD" | go run ./cmd/fortivpn inspect vpn.example.com \
+printf '%s\n' "$VPN_PASSWORD" | go run ./cmd/fortivpn debug sslvpn inspect vpn.example.com \
   --username alice --password-stdin
 ```
 
@@ -180,7 +180,7 @@ cookie and credential values are never printed.
 ### SAML
 
 ```sh
-go run ./cmd/fortivpn inspect vpn.example.com \
+go run ./cmd/fortivpn debug sslvpn inspect vpn.example.com \
   --saml --username alice@company.example --realm employees --timeout 10m
 ```
 
@@ -216,32 +216,32 @@ lsof -nP -iTCP:8020 -sTCP:LISTEN
 
 Do not use a short `--timeout` for SAML; the default is five minutes.
 
-## Inspect the FortiGate allocation
+## SSL-VPN diagnostics
 
-`inspect` authenticates and prints the assigned addresses, DNS entries,
+`debug sslvpn inspect` authenticates and prints the assigned addresses, DNS entries,
 split-tunnel routes, MTU, and supported tunnel methods. It does not create an
 interface or change the system network configuration.
 
 ```sh
-go run ./cmd/fortivpn inspect vpn.example.com --username alice
+go run ./cmd/fortivpn debug sslvpn inspect vpn.example.com --username alice
+```
+
+`debug sslvpn probe` authenticates and checks that the FortiClient 7+
+`/remote/sslvpn-tunnel2` endpoint accepts the tunnel handshake.
+
+```sh
+go run ./cmd/fortivpn debug sslvpn probe vpn.example.com --username alice
 ```
 
 ## Connect the VPN
 
-`tunnel probe` validates the authenticated FortiClient 7+
-`/remote/sslvpn-tunnel2` endpoint without changing the local machine:
-
-```sh
-go run ./cmd/fortivpn tunnel probe vpn.example.com --username alice
-```
-
-`tunnel connect` creates a temporary native TUN interface (`utunN` on macOS,
+`sslvpn connect` creates a temporary native TUN interface (`utunN` on macOS,
 `tunN` on Linux), configures the allocated addresses and MTU, installs the
 allocated split-tunnel routes, and forwards
 packets until `Ctrl-C`:
 
 ```sh
-sudo go run ./cmd/fortivpn tunnel connect vpn.example.com \
+sudo go run ./cmd/fortivpn sslvpn connect vpn.example.com \
   --username alice --ip-mode auto
 ```
 
@@ -251,7 +251,7 @@ but deliberately not applied globally.
 
 ### IP mode
 
-Use `--ip-mode` with `inspect`, `tunnel probe`, or `tunnel connect`.
+Use `--ip-mode` with `debug sslvpn inspect`, `debug sslvpn probe`, or `sslvpn connect`.
 
 | Mode | Behaviour |
 | --- | --- |
@@ -263,8 +263,8 @@ Use `--ip-mode` with `inspect`, `tunnel probe`, or `tunnel connect`.
 Examples:
 
 ```sh
-sudo go run ./cmd/fortivpn tunnel connect vpn.example.com --username alice --ip-mode ipv4
-sudo go run ./cmd/fortivpn tunnel connect vpn.example.com --username alice --ip-mode ipv6
+sudo go run ./cmd/fortivpn sslvpn connect vpn.example.com --username alice --ip-mode ipv4
+sudo go run ./cmd/fortivpn sslvpn connect vpn.example.com --username alice --ip-mode ipv6
 ```
 
 ## Native TUN smoke test
@@ -273,7 +273,7 @@ Create an independent interface without contacting a gateway or installing
 routes/DNS:
 
 ```sh
-sudo go run ./cmd/fortivpn tun create \
+sudo go run ./cmd/fortivpn debug tun create \
   --ipv4 10.20.4.12/32 --ipv4-gateway 10.20.4.1 \
   --ipv6 2001:db8:1234::12/128 --mtu 1400
 ```
@@ -282,7 +282,7 @@ The interface remains active until `Ctrl-C`.
 
 ## Diagnostics and TLS
 
-`--debug` prints redacted control-plane diagnostics, including endpoint paths,
+`--debug` on an SSL-VPN command prints redacted control-plane diagnostics, including endpoint paths,
 HTTP status, and cookie names. It never prints passwords, cookie values,
 tokens, or query-string values.
 

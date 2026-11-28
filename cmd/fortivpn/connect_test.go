@@ -45,27 +45,32 @@ instances:
 	}
 }
 
-func TestConnectDefaultsExistingInstancesToSSLVPN(t *testing.T) {
+func TestConnectDispatchesSSLVPNInstances(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fortivpn.yaml")
 	config := `
+groups:
+  employees:
+    saml: true
 instances:
   - name: legacy
     gateway: 127.0.0.1
-    port: 1
-    username: alice
-    password: secret
-    timeout: 1ms
+    saml: true
+  - group: employees
+    name: office
+    protocol: sslvpn
+    gateway: 127.0.0.1
 `
 	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	var out bytes.Buffer
-	err := run([]string{"connect", "legacy", "--config", path}, &out)
-	if err == nil {
-		t.Fatal("connection unexpectedly succeeded")
-	}
-	if strings.Contains(err.Error(), "protocol") || strings.Contains(err.Error(), "unknown command") {
-		t.Fatalf("legacy instance was not dispatched to SSL-VPN: %v", err)
+	for _, selector := range []string{"legacy", "employees/office"} {
+		t.Run(selector, func(t *testing.T) {
+			var out bytes.Buffer
+			err := run([]string{"connect", selector, "--config", path, "--debug", "--timeout", "0s"}, &out)
+			if err == nil || err.Error() != "--timeout must be greater than zero" {
+				t.Fatalf("instance was not dispatched to SSL-VPN: %v", err)
+			}
+		})
 	}
 }
 
