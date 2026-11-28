@@ -25,13 +25,13 @@ import (
 
 const usage = `Usage:
   fortivpn connect <group/instance> [--config PATH] [options]
-  fortivpn inspect [gateway] --saml [options]
+  fortivpn inspect [gateway] --saml [--username <username>] [options]
   fortivpn inspect [gateway] --username <username> [--password <password>] [options]
   fortivpn ipsec connect [gateway] --remote-id ID [options]
   fortivpn tun create [options]
-  fortivpn tunnel probe [gateway] --saml [options]
+  fortivpn tunnel probe [gateway] --saml [--username <username>] [options]
   fortivpn tunnel probe [gateway] --username <username> [--password <password>] [options]
-  fortivpn tunnel connect [gateway] --saml [options]
+  fortivpn tunnel connect [gateway] --saml [--username <username>] [options]
   fortivpn tunnel connect [gateway] --username <username> [--password <password>] [options]
   fortivpn config add-instance --config FILE --instance <group/instance> [options]
   fortivpn completion <bash|zsh|fish>
@@ -47,7 +47,7 @@ Options:
 
 Authentication:
   --saml                 Authenticate through the system browser
-  --username <username>  VPN username
+  --username <username>  VPN username or optional SAML login hint
   --password <password>  VPN password (visible in process arguments)
   --password-stdin       Read the VPN password from standard input
                        Otherwise prompt securely on the terminal
@@ -156,7 +156,6 @@ func run(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	*password = passwordValue
 	if *timeout <= 0 {
 		return errors.New("--timeout must be greater than zero")
 	}
@@ -165,15 +164,9 @@ func run(args []string, out io.Writer) error {
 		return err
 	}
 
-	var authenticator auth.Authenticator
-	if *saml {
-		authenticator = &auth.SAMLAuthenticator{Realm: *realm, OpenURL: samlBrowser(*browser, out), OnCallbackListener: samlCallbackListener(out)}
-	} else {
-		authenticator = &auth.PasswordAuthenticator{Username: *username, Password: auth.Secret(*password), Realm: *realm}
-	}
 	options := sslvpn.Options{
 		Client:         fortinet.ClientOptions{Gateway: gateway, Port: *port, Insecure: *insecure},
-		Authenticator:  authenticator,
+		Authenticator:  sslVPNAuthenticator(*saml, *username, passwordValue, *realm, *browser, out),
 		IPMode:         mode,
 		OnCleanupError: func(err error) { fmt.Fprintf(out, "Warning: %v\n", err) },
 	}
@@ -252,7 +245,7 @@ func runTun(args []string, out io.Writer) error {
 }
 
 func runTunnel(args []string, out io.Writer) error {
-	const tunnelUsage = "Usage: fortivpn tunnel <probe|connect> <gateway> (--saml | --username user [--password password]) [options]\n"
+	const tunnelUsage = "Usage: fortivpn tunnel <probe|connect> <gateway> (--saml [--username user] | --username user [--password password]) [options]\n"
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 		fmt.Fprint(out, tunnelUsage)
 		return nil
@@ -271,7 +264,7 @@ func runTunnel(args []string, out io.Writer) error {
 }
 
 func runTunnelProbe(args []string, out io.Writer) error {
-	const tunnelUsage = "Usage: fortivpn tunnel probe [gateway] (--saml | --username user [--password password]) [options]\n"
+	const tunnelUsage = "Usage: fortivpn tunnel probe [gateway] (--saml [--username user] | --username user [--password password]) [options]\n"
 	fileConfig, configPath, err := loadConfig(args)
 	if err != nil {
 		return err
@@ -316,7 +309,6 @@ func runTunnelProbe(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	*password = passwordValue
 	if *timeout <= 0 {
 		return errors.New("--timeout must be greater than zero")
 	}
@@ -325,15 +317,9 @@ func runTunnelProbe(args []string, out io.Writer) error {
 		return err
 	}
 
-	var authenticator auth.Authenticator
-	if *saml {
-		authenticator = &auth.SAMLAuthenticator{Realm: *realm, OpenURL: samlBrowser(*browser, out), OnCallbackListener: samlCallbackListener(out)}
-	} else {
-		authenticator = &auth.PasswordAuthenticator{Username: *username, Password: auth.Secret(*password), Realm: *realm}
-	}
 	options := sslvpn.Options{
 		Client:         fortinet.ClientOptions{Gateway: gateway, Port: *port, Insecure: *insecure},
-		Authenticator:  authenticator,
+		Authenticator:  sslVPNAuthenticator(*saml, *username, passwordValue, *realm, *browser, out),
 		IPMode:         mode,
 		OnCleanupError: func(err error) { fmt.Fprintf(out, "Warning: %v\n", err) },
 	}
@@ -356,7 +342,7 @@ func runTunnelProbe(args []string, out io.Writer) error {
 }
 
 func runTunnelConnect(args []string, out io.Writer) error {
-	const tunnelUsage = "Usage: fortivpn tunnel connect [gateway] (--saml | --username user [--password password]) [options]\n"
+	const tunnelUsage = "Usage: fortivpn tunnel connect [gateway] (--saml [--username user] | --username user [--password password]) [options]\n"
 	fileConfig, configPath, err := loadConfig(args)
 	if err != nil {
 		return err
@@ -401,7 +387,6 @@ func runTunnelConnect(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	*password = passwordValue
 	if *timeout <= 0 {
 		return errors.New("--timeout must be greater than zero")
 	}
@@ -410,15 +395,9 @@ func runTunnelConnect(args []string, out io.Writer) error {
 		return err
 	}
 
-	var authenticator auth.Authenticator
-	if *saml {
-		authenticator = &auth.SAMLAuthenticator{Realm: *realm, OpenURL: samlBrowser(*browser, out), OnCallbackListener: samlCallbackListener(out)}
-	} else {
-		authenticator = &auth.PasswordAuthenticator{Username: *username, Password: auth.Secret(*password), Realm: *realm}
-	}
 	options := sslvpn.Options{
 		Client:         fortinet.ClientOptions{Gateway: gateway, Port: *port, Insecure: *insecure},
-		Authenticator:  authenticator,
+		Authenticator:  sslVPNAuthenticator(*saml, *username, passwordValue, *realm, *browser, out),
 		IPMode:         mode,
 		OnCleanupError: func(err error) { fmt.Fprintf(out, "Warning: %v\n", err) },
 	}
@@ -539,6 +518,18 @@ func parseIPMode(value string) (network.IPMode, error) {
 	}
 }
 
+func sslVPNAuthenticator(saml bool, username, password, realm, browser string, out io.Writer) auth.Authenticator {
+	if saml {
+		return &auth.SAMLAuthenticator{
+			Realm:              realm,
+			LoginHint:          username,
+			OpenURL:            samlBrowser(browser, out),
+			OnCallbackListener: samlCallbackListener(out),
+		}
+	}
+	return &auth.PasswordAuthenticator{Username: username, Password: auth.Secret(password), Realm: realm}
+}
+
 func samlBrowser(browser string, out io.Writer) func(string) error {
 	return func(rawURL string) error {
 		fmt.Fprintf(out, "Opening %s for SAML authentication…\n", browser)
@@ -554,8 +545,8 @@ func samlCallbackListener(out io.Writer) func(string) {
 
 func passwordForAuthentication(saml bool, username, password string, passwordStdin bool, input *os.File, prompt io.Writer) (string, error) {
 	if saml {
-		if username != "" || password != "" || passwordStdin {
-			return "", errors.New("choose either --saml or --username/--password")
+		if password != "" || passwordStdin {
+			return "", errors.New("--saml cannot be combined with --password or --password-stdin")
 		}
 		return "", nil
 	}

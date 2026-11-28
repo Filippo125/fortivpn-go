@@ -114,7 +114,17 @@ func TestPasswordForAuthenticationUsesExplicitPassword(t *testing.T) {
 	}
 }
 
+func TestPasswordForAuthenticationAcceptsSAMLUsername(t *testing.T) {
+	password, err := passwordForAuthentication(true, "alice@example.test", "", false, nil, nil)
+	if err != nil || password != "" {
+		t.Fatalf("SAML with username returned %q, %v", password, err)
+	}
+}
+
 func TestPasswordForAuthenticationRejectsSAMLPasswordInput(t *testing.T) {
+	if _, err := passwordForAuthentication(true, "alice@example.test", "secret", false, nil, nil); err == nil {
+		t.Fatal("SAML accepted --password")
+	}
 	if _, err := passwordForAuthentication(true, "", "", true, nil, nil); err == nil {
 		t.Fatal("SAML accepted --password-stdin")
 	}

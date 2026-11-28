@@ -18,7 +18,7 @@ Instance options:
   --protocol <protocol>  sslvpn or ipsec (default sslvpn)
   --port <port>          Gateway HTTPS port
   --realm <realm>        Authentication realm
-  --username <username>  VPN username
+  --username <username>  VPN username or optional SAML login hint
   --password <password>  VPN password (visible in process arguments)
   --psk <psk>            IPsec pre-shared key (visible in process arguments)
   --remote-id <id>       IPsec gateway identity

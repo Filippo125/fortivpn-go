@@ -181,8 +181,16 @@ cookie and credential values are never printed.
 
 ```sh
 go run ./cmd/fortivpn inspect vpn.example.com \
-  --saml --realm employees --timeout 10m
+  --saml --username alice@company.example --realm employees --timeout 10m
 ```
+
+To suggest a default SSL-VPN account, set `username` in the profile or group.
+Use `--username` to override it for one connection. The client reads the
+gateway's SAML redirect and opens the identity provider's sign-in URL with
+`login_hint`. If the gateway requires a browser session cookie or an
+interactive page first, the browser starts at the gateway and preselection
+depends on the gateway forwarding the hint. The provider controls whether
+it shows the account picker.
 
 On macOS, SAML opens Google Chrome by default. Select another browser with:
 
