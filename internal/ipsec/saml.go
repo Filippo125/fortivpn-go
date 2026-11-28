@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/Filippo125/fortivpn-go/internal/samlcallback"
 )
 
 const (
@@ -88,8 +90,7 @@ func (a *SAMLAuthenticator) Authenticate(ctx context.Context) (SAMLCredentials, 
 			}
 			select {
 			case result <- credentials:
-				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				fmt.Fprint(w, "<!doctype html><title>FortiVPN</title><p>Authentication complete. You can close this tab.</p>")
+				samlcallback.WriteSuccess(w)
 			default:
 				http.Error(w, "SAML callback already received.", http.StatusConflict)
 			}

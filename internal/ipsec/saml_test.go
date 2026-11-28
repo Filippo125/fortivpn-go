@@ -80,9 +80,15 @@ func testIPsecSAMLExchange(t *testing.T, loginHint, wantURL string) {
 				return err
 			}
 			defer response.Body.Close()
-			_, _ = io.Copy(io.Discard, response.Body)
 			if response.StatusCode != http.StatusOK {
 				t.Fatalf("callback status = %d", response.StatusCode)
+			}
+			page, err := io.ReadAll(response.Body)
+			if err != nil {
+				return err
+			}
+			if !strings.Contains(string(page), "window.close()") || !strings.Contains(string(page), "You can close this tab.") {
+				t.Fatal("callback page should request tab closure and provide a manual fallback")
 			}
 			return nil
 		},
