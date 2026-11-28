@@ -25,20 +25,18 @@ import (
 
 const usage = `Usage:
   fortivpn connect <group/instance> [--config PATH] [options]
-  fortivpn inspect [gateway] --saml [options]
-  fortivpn inspect [gateway] --username <username> [--password <password>] [options]
   fortivpn ipsec connect [gateway] --remote-id ID [options]
-  fortivpn tun create [options]
-  fortivpn tunnel probe [gateway] --saml [options]
-  fortivpn tunnel probe [gateway] --username <username> [--password <password>] [options]
-  fortivpn tunnel connect [gateway] --saml [options]
-  fortivpn tunnel connect [gateway] --username <username> [--password <password>] [options]
-  fortivpn config add-instance --config FILE --instance <group/instance> [options]
+  fortivpn sslvpn connect [gateway] --saml [--username <username>] [options]
+  fortivpn sslvpn connect [gateway] --username <username> [--password <password>] [options]
+  fortivpn debug sslvpn inspect [gateway] [options]
+  fortivpn debug sslvpn probe [gateway] [options]
+  fortivpn debug tun create [options]
+  fortivpn config add-instance [--config FILE] --instance <group/instance> [options]
   fortivpn completion <bash|zsh|fish>
 
 Options:
 
-  --config <path>       JSON or YAML configuration file
+  --config <path>       JSON or YAML file (default ~/.config/fortivpn/config.yaml)
   --instance <selector> Instance in group/instance form
   --port <port>          Gateway HTTPS port (default 443)
   --realm <realm>        FortiGate authentication realm
@@ -47,7 +45,7 @@ Options:
 
 Authentication:
   --saml                 Authenticate through the system browser
-  --username <username>  VPN username
+  --username <username>  VPN username or optional SAML login hint
   --password <password>  VPN password (visible in process arguments)
   --password-stdin       Read the VPN password from standard input
                        Otherwise prompt securely on the terminal
@@ -61,16 +59,24 @@ TUN options:
   --ipv6 <prefix>        IPv6 prefix, e.g. 2001:db8::12/128
   --mtu <bytes>          Interface MTU
 
-Tunnel probe:
-  Opens the modern FortiGate TUN endpoint without creating an interface,
-  changing routes, or changing DNS. It validates only the authenticated
-  transport handshake; it does not create an interface or alter system routes.
+Debug commands:
+  sslvpn inspect    Show the network settings allocated by the gateway.
+  sslvpn probe      Check the authenticated FortiGate tunnel handshake.
+  tun create        Create a local TUN interface until Ctrl-C.
 
-Tunnel connect:
+SSL-VPN connect:
   Creates a native TUN interface, applies the addresses and split-tunnel
   routes supplied by the gateway, and forwards IPv4/IPv6 packets until Ctrl-C.
   DNS server settings are reported but left unchanged.
 `
+
+const (
+	sslVPNArguments    = " [gateway] (--saml [--username user] | --username user [--password password]) [options]"
+	inspectSyntax      = "fortivpn debug sslvpn inspect" + sslVPNArguments
+	probeSyntax        = "fortivpn debug sslvpn probe" + sslVPNArguments
+	tunCreateSyntax    = "fortivpn debug tun create [--ipv4 prefix] [--ipv4-gateway addr] [--ipv6 prefix] [--mtu bytes]"
+	sslVPNConnectUsage = "Usage: fortivpn sslvpn connect" + sslVPNArguments + "\n"
+)
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout); err != nil {
@@ -80,40 +86,73 @@ func main() {
 }
 
 func run(args []string, out io.Writer) error {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
+	if len(args) == 0 || isHelpFlag(args[0]) {
 		fmt.Fprint(out, usage)
 		return nil
 	}
-	if args[0] == "completion" {
+	switch args[0] {
+	case "completion":
 		return runCompletion(args[1:], out)
-	}
-	if args[0] == "config" {
+	case "config":
 		return runConfig(args[1:], out)
-	}
-	if args[0] == "connect" {
+	case "connect":
 		return runConnect(args[1:], out)
-	}
-	if args[0] == "__complete-instances" {
+	case "__complete-instances":
 		return completeInstances(args[1:], out)
-	}
-	if args[0] == "ipsec" {
+	case "ipsec":
 		return runIPsec(args[1:], out)
-	}
-	if args[0] != "inspect" {
-		if args[0] == "tun" {
-			return runTun(args[1:], out)
-		}
-		if args[0] == "tunnel" {
-			return runTunnel(args[1:], out)
-		}
+	case "sslvpn":
+		return runSSLVPN(args[1:], out)
+	case "debug":
+		return runDebug(args[1:], out)
+	default:
 		return fmt.Errorf("unknown command %q\n%s", args[0], usage)
 	}
+}
 
-	fileConfig, configPath, err := loadConfig(args[1:])
+func isHelpFlag(arg string) bool {
+	return arg == "-h" || arg == "--help"
+}
+
+func runDebug(args []string, out io.Writer) error {
+	const sslVPNUsage = "Usage:\n  " + inspectSyntax + "\n  " + probeSyntax + "\n"
+	const debugUsage = sslVPNUsage + "  " + tunCreateSyntax + "\n"
+	if len(args) == 0 || isHelpFlag(args[0]) {
+		fmt.Fprint(out, debugUsage)
+		return nil
+	}
+	switch args[0] {
+	case "tun":
+		return runDebugTun(args[1:], out)
+	case "sslvpn":
+		if len(args) == 1 || isHelpFlag(args[1]) {
+			fmt.Fprint(out, sslVPNUsage)
+			return nil
+		}
+		switch args[1] {
+		case "inspect":
+			return runDebugInspect(args[2:], out)
+		case "probe":
+			return runDebugProbe(args[2:], out)
+		default:
+			return fmt.Errorf("unknown debug sslvpn command %q\n%s", args[1], sslVPNUsage)
+		}
+	default:
+		return fmt.Errorf("unknown debug command %q\n%s", args[0], debugUsage)
+	}
+}
+
+func runDebugInspect(args []string, out io.Writer) error {
+	const inspectUsage = "Usage: " + inspectSyntax + "\n"
+	if len(args) == 1 && isHelpFlag(args[0]) {
+		fmt.Fprint(out, inspectUsage)
+		return nil
+	}
+	fileConfig, configPath, err := loadConfig(args)
 	if err != nil {
 		return err
 	}
-	fs := flag.NewFlagSet("inspect", flag.ContinueOnError)
+	fs := flag.NewFlagSet("debug sslvpn inspect", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.String("config", configPath, "")
 	fs.String("instance", "", "")
@@ -128,17 +167,18 @@ func run(args []string, out io.Writer) error {
 	ipMode := fs.String("ip-mode", defaultString(fileConfig.IPMode, string(network.IPModeAuto)), "")
 	browser := fs.String("browser", defaultString(fileConfig.Browser, "chrome"), "")
 	timeout := fs.Duration("timeout", defaultDuration(fileConfig.Timeout, 5*time.Minute), "")
-	inspectArgs := args[1:]
 	var gateway string
-	// The documented UX is `inspect <gateway> [options]`. The standard flag
-	// package stops scanning at the first positional argument, so remove that
-	// gateway before parsing the remaining options.
-	if len(inspectArgs) > 0 && !strings.HasPrefix(inspectArgs[0], "-") {
-		gateway = inspectArgs[0]
-		inspectArgs = inspectArgs[1:]
+	// The flag package stops at the first positional argument.
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		gateway = args[0]
+		args = args[1:]
 	}
-	if err := fs.Parse(inspectArgs); err != nil {
-		return fmt.Errorf("%w\n%s", err, usage)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(out, inspectUsage)
+			return nil
+		}
+		return fmt.Errorf("%w\n%s", err, inspectUsage)
 	}
 	if gateway == "" && fs.NArg() == 1 {
 		gateway = fs.Arg(0)
@@ -147,7 +187,7 @@ func run(args []string, out io.Writer) error {
 		gateway = fileConfig.Gateway
 	}
 	if gateway == "" || fs.NArg() > 1 {
-		return fmt.Errorf("inspect requires a gateway argument or gateway in --config\n%s", usage)
+		return fmt.Errorf("debug sslvpn inspect requires a gateway argument or gateway in --config\n%s", inspectUsage)
 	}
 	if *passwordStdin && !flagWasSet(fs, "password") {
 		*password = ""
@@ -156,7 +196,6 @@ func run(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	*password = passwordValue
 	if *timeout <= 0 {
 		return errors.New("--timeout must be greater than zero")
 	}
@@ -165,15 +204,9 @@ func run(args []string, out io.Writer) error {
 		return err
 	}
 
-	var authenticator auth.Authenticator
-	if *saml {
-		authenticator = &auth.SAMLAuthenticator{Realm: *realm, OpenURL: samlBrowser(*browser, out), OnCallbackListener: samlCallbackListener(out)}
-	} else {
-		authenticator = &auth.PasswordAuthenticator{Username: *username, Password: auth.Secret(*password), Realm: *realm}
-	}
 	options := sslvpn.Options{
 		Client:         fortinet.ClientOptions{Gateway: gateway, Port: *port, Insecure: *insecure},
-		Authenticator:  authenticator,
+		Authenticator:  sslVPNAuthenticator(*saml, *username, passwordValue, *realm, *browser, out),
 		IPMode:         mode,
 		OnCleanupError: func(err error) { fmt.Fprintf(out, "Warning: %v\n", err) },
 	}
@@ -202,16 +235,16 @@ func run(args []string, out io.Writer) error {
 	return nil
 }
 
-func runTun(args []string, out io.Writer) error {
-	const tunUsage = "Usage: fortivpn tun create [--ipv4 prefix] [--ipv4-gateway addr] [--ipv6 prefix] [--mtu bytes]\n"
-	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
+func runDebugTun(args []string, out io.Writer) error {
+	const tunUsage = "Usage: " + tunCreateSyntax + "\n"
+	if len(args) == 0 || isHelpFlag(args[0]) {
 		fmt.Fprint(out, tunUsage)
 		return nil
 	}
-	if len(args) == 0 || args[0] != "create" {
-		return errors.New(strings.TrimSpace(tunUsage))
+	if args[0] != "create" {
+		return fmt.Errorf("unknown debug tun command %q\n%s", args[0], tunUsage)
 	}
-	fs := flag.NewFlagSet("tun create", flag.ContinueOnError)
+	fs := flag.NewFlagSet("debug tun create", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	ipv4 := fs.String("ipv4", "", "")
 	ipv4Gateway := fs.String("ipv4-gateway", "", "")
@@ -225,7 +258,7 @@ func runTun(args []string, out io.Writer) error {
 		return err
 	}
 	if fs.NArg() != 0 {
-		return errors.New("tun create does not accept positional arguments")
+		return errors.New("debug tun create does not accept positional arguments")
 	}
 	config, err := tunConfig(*ipv4, *ipv4Gateway, *ipv6, *mtu)
 	if err != nil {
@@ -251,32 +284,17 @@ func runTun(args []string, out io.Writer) error {
 	return nil
 }
 
-func runTunnel(args []string, out io.Writer) error {
-	const tunnelUsage = "Usage: fortivpn tunnel <probe|connect> <gateway> (--saml | --username user [--password password]) [options]\n"
-	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Fprint(out, tunnelUsage)
+func runDebugProbe(args []string, out io.Writer) error {
+	const probeUsage = "Usage: " + probeSyntax + "\n"
+	if len(args) == 1 && isHelpFlag(args[0]) {
+		fmt.Fprint(out, probeUsage)
 		return nil
 	}
-	if len(args) == 0 {
-		return errors.New(strings.TrimSpace(tunnelUsage))
-	}
-	switch args[0] {
-	case "probe":
-		return runTunnelProbe(args[1:], out)
-	case "connect":
-		return runTunnelConnect(args[1:], out)
-	default:
-		return errors.New(strings.TrimSpace(tunnelUsage))
-	}
-}
-
-func runTunnelProbe(args []string, out io.Writer) error {
-	const tunnelUsage = "Usage: fortivpn tunnel probe [gateway] (--saml | --username user [--password password]) [options]\n"
 	fileConfig, configPath, err := loadConfig(args)
 	if err != nil {
 		return err
 	}
-	fs := flag.NewFlagSet("tunnel probe", flag.ContinueOnError)
+	fs := flag.NewFlagSet("debug sslvpn probe", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.String("config", configPath, "")
 	fs.String("instance", "", "")
@@ -298,7 +316,11 @@ func runTunnelProbe(args []string, out io.Writer) error {
 		probeArgs = probeArgs[1:]
 	}
 	if err := fs.Parse(probeArgs); err != nil {
-		return fmt.Errorf("%w\n%s", err, tunnelUsage)
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(out, probeUsage)
+			return nil
+		}
+		return fmt.Errorf("%w\n%s", err, probeUsage)
 	}
 	if gateway == "" && fs.NArg() == 1 {
 		gateway = fs.Arg(0)
@@ -307,7 +329,7 @@ func runTunnelProbe(args []string, out io.Writer) error {
 		gateway = fileConfig.Gateway
 	}
 	if gateway == "" || fs.NArg() > 1 {
-		return fmt.Errorf("tunnel probe requires a gateway argument or gateway in --config\n%s", tunnelUsage)
+		return fmt.Errorf("debug sslvpn probe requires a gateway argument or gateway in --config\n%s", probeUsage)
 	}
 	if *passwordStdin && !flagWasSet(fs, "password") {
 		*password = ""
@@ -316,7 +338,6 @@ func runTunnelProbe(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	*password = passwordValue
 	if *timeout <= 0 {
 		return errors.New("--timeout must be greater than zero")
 	}
@@ -325,15 +346,9 @@ func runTunnelProbe(args []string, out io.Writer) error {
 		return err
 	}
 
-	var authenticator auth.Authenticator
-	if *saml {
-		authenticator = &auth.SAMLAuthenticator{Realm: *realm, OpenURL: samlBrowser(*browser, out), OnCallbackListener: samlCallbackListener(out)}
-	} else {
-		authenticator = &auth.PasswordAuthenticator{Username: *username, Password: auth.Secret(*password), Realm: *realm}
-	}
 	options := sslvpn.Options{
 		Client:         fortinet.ClientOptions{Gateway: gateway, Port: *port, Insecure: *insecure},
-		Authenticator:  authenticator,
+		Authenticator:  sslVPNAuthenticator(*saml, *username, passwordValue, *realm, *browser, out),
 		IPMode:         mode,
 		OnCleanupError: func(err error) { fmt.Fprintf(out, "Warning: %v\n", err) },
 	}
@@ -355,13 +370,27 @@ func runTunnelProbe(args []string, out io.Writer) error {
 	return nil
 }
 
-func runTunnelConnect(args []string, out io.Writer) error {
-	const tunnelUsage = "Usage: fortivpn tunnel connect [gateway] (--saml | --username user [--password password]) [options]\n"
+func runSSLVPN(args []string, out io.Writer) error {
+	if len(args) == 1 && isHelpFlag(args[0]) {
+		fmt.Fprint(out, sslVPNConnectUsage)
+		return nil
+	}
+	if len(args) == 0 || args[0] != "connect" {
+		return errors.New(strings.TrimSpace(sslVPNConnectUsage))
+	}
+	return runSSLVPNConnect(args[1:], out)
+}
+
+func runSSLVPNConnect(args []string, out io.Writer) error {
+	if len(args) == 1 && isHelpFlag(args[0]) {
+		fmt.Fprint(out, sslVPNConnectUsage)
+		return nil
+	}
 	fileConfig, configPath, err := loadConfig(args)
 	if err != nil {
 		return err
 	}
-	fs := flag.NewFlagSet("tunnel connect", flag.ContinueOnError)
+	fs := flag.NewFlagSet("sslvpn connect", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.String("config", configPath, "")
 	fs.String("instance", "", "")
@@ -383,7 +412,11 @@ func runTunnelConnect(args []string, out io.Writer) error {
 		connectArgs = connectArgs[1:]
 	}
 	if err := fs.Parse(connectArgs); err != nil {
-		return fmt.Errorf("%w\n%s", err, tunnelUsage)
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(out, sslVPNConnectUsage)
+			return nil
+		}
+		return fmt.Errorf("%w\n%s", err, sslVPNConnectUsage)
 	}
 	if gateway == "" && fs.NArg() == 1 {
 		gateway = fs.Arg(0)
@@ -392,7 +425,7 @@ func runTunnelConnect(args []string, out io.Writer) error {
 		gateway = fileConfig.Gateway
 	}
 	if gateway == "" || fs.NArg() > 1 {
-		return fmt.Errorf("tunnel connect requires a gateway argument or gateway in --config\n%s", tunnelUsage)
+		return fmt.Errorf("sslvpn connect requires a gateway argument or gateway in --config\n%s", sslVPNConnectUsage)
 	}
 	if *passwordStdin && !flagWasSet(fs, "password") {
 		*password = ""
@@ -401,7 +434,6 @@ func runTunnelConnect(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	*password = passwordValue
 	if *timeout <= 0 {
 		return errors.New("--timeout must be greater than zero")
 	}
@@ -410,15 +442,9 @@ func runTunnelConnect(args []string, out io.Writer) error {
 		return err
 	}
 
-	var authenticator auth.Authenticator
-	if *saml {
-		authenticator = &auth.SAMLAuthenticator{Realm: *realm, OpenURL: samlBrowser(*browser, out), OnCallbackListener: samlCallbackListener(out)}
-	} else {
-		authenticator = &auth.PasswordAuthenticator{Username: *username, Password: auth.Secret(*password), Realm: *realm}
-	}
 	options := sslvpn.Options{
 		Client:         fortinet.ClientOptions{Gateway: gateway, Port: *port, Insecure: *insecure},
-		Authenticator:  authenticator,
+		Authenticator:  sslVPNAuthenticator(*saml, *username, passwordValue, *realm, *browser, out),
 		IPMode:         mode,
 		OnCleanupError: func(err error) { fmt.Fprintf(out, "Warning: %v\n", err) },
 	}
@@ -456,14 +482,22 @@ func loadConfig(args []string) (appconfig.Config, string, error) {
 	if err != nil {
 		return appconfig.Config{}, "", err
 	}
-	if path == "" {
-		return appconfig.Config{}, "", nil
+	explicit, _ := optionValue(args, "config")
+	if explicit == "" && os.Getenv("FORTIVPN_CONFIG") == "" {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return appconfig.Config{}, "", nil
+		}
 	}
 	instance, err := optionValue(args, "instance")
 	if err != nil {
 		return appconfig.Config{}, "", err
 	}
-	cfg, err := appconfig.Load(path, instance)
+	var cfg appconfig.Config
+	if instance == "" && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		cfg, err = appconfig.LoadForGateway(path, args[0])
+	} else {
+		cfg, err = appconfig.Load(path, instance)
+	}
 	if err != nil {
 		return appconfig.Config{}, "", err
 	}
@@ -473,7 +507,11 @@ func loadConfig(args []string) (appconfig.Config, string, error) {
 // configPath reads --config before flag parsing so that the file can provide
 // defaults to all the remaining command-line flags.
 func configPath(args []string) (string, error) {
-	return optionValue(args, "config")
+	path, err := optionValue(args, "config")
+	if err != nil || path != "" {
+		return path, err
+	}
+	return defaultConfigPath()
 }
 
 // optionValue reads a named option before flag parsing so configuration can
@@ -539,6 +577,18 @@ func parseIPMode(value string) (network.IPMode, error) {
 	}
 }
 
+func sslVPNAuthenticator(saml bool, username, password, realm, browser string, out io.Writer) auth.Authenticator {
+	if saml {
+		return &auth.SAMLAuthenticator{
+			Realm:              realm,
+			LoginHint:          username,
+			OpenURL:            samlBrowser(browser, out),
+			OnCallbackListener: samlCallbackListener(out),
+		}
+	}
+	return &auth.PasswordAuthenticator{Username: username, Password: auth.Secret(password), Realm: realm}
+}
+
 func samlBrowser(browser string, out io.Writer) func(string) error {
 	return func(rawURL string) error {
 		fmt.Fprintf(out, "Opening %s for SAML authentication…\n", browser)
@@ -554,8 +604,8 @@ func samlCallbackListener(out io.Writer) func(string) {
 
 func passwordForAuthentication(saml bool, username, password string, passwordStdin bool, input *os.File, prompt io.Writer) (string, error) {
 	if saml {
-		if username != "" || password != "" || passwordStdin {
-			return "", errors.New("choose either --saml or --username/--password")
+		if password != "" || passwordStdin {
+			return "", errors.New("--saml cannot be combined with --password or --password-stdin")
 		}
 		return "", nil
 	}

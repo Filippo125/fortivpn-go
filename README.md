@@ -7,7 +7,7 @@ can create a native TUN interface to forward the allocated IPv4 and/or IPv6 traf
 ## Requirements
 
 - Go 1.25 or later to build from source.
-- macOS or Linux (Ubuntu 22.04+) for `tunnel connect` and `tun create`.
+- macOS or Linux (Ubuntu 22.04+) for `sslvpn connect` and `debug tun create`.
 - On Ubuntu, the `iproute2` package and the `/dev/net/tun` device must be
   available (both are normally present on a standard installation).
 - Administrator privileges for commands that create a TUN interface or install routes.
@@ -39,6 +39,13 @@ The workflow can also be started manually from the **Actions** page for an
 existing tag.
 
 ## Configuration file
+
+All configuration-aware commands look for `~/.config/fortivpn/config.yaml`
+when `--config` is omitted. `FORTIVPN_CONFIG` overrides this default;
+`--config` takes precedence over both. A missing default file is ignored by
+commands that can use CLI settings alone; explicitly selected files must exist.
+`config add-instance` creates the file and parent directories if missing, with
+permissions `0600` and `0700` respectively.
 
 Use a YAML or JSON file with `--config`. Settings are resolved in this order:
 global values, group values, instance values, and finally command-line options.
@@ -93,7 +100,8 @@ fortivpn connect company/lab
 ```
 
 `globals` supports `insecure`, `ip_mode`, `timeout`, `browser`, `username`,
-`password`, `protocol`, `remote_id`, `transport`, `tcp_port`, `socket`, and the
+`password`, `protocol`, `remote_id`, `transport`, `tcp_port`, `saml_port`,
+`socket`, and the
 IPsec-only `psk`. Each entry in the `groups` dictionary supports the same
 values plus `saml`. An instance supports all of those values plus `name`,
 `group`, `gateway`, `port`, and `realm`. Field names and unknown values are
@@ -122,7 +130,8 @@ fortivpn config add-instance \
   --ip-mode dual
 ```
 
-The group must already exist. The command rejects duplicate selectors and
+The selected group is created automatically when adding an instance if it
+does not exist, including in existing files. The command rejects duplicate selectors and
 invalid values, then replaces the JSON or YAML file atomically. It preserves
 the file permissions; when `--password` is used it restricts them to `0600`.
 All instance fields shown in the configuration example have corresponding
@@ -156,7 +165,7 @@ For interactive use, pass only the username. The client asks for the password
 without echoing it and prints one `*` for each typed character:
 
 ```sh
-go run ./cmd/fortivpn inspect vpn.example.com --username alice
+go run ./cmd/fortivpn debug sslvpn inspect vpn.example.com --username alice
 ```
 
 The prompt is:
@@ -169,7 +178,7 @@ Insert VPN Password: ********
 history and process inspection. For scripts, use `--password-stdin` instead:
 
 ```sh
-printf '%s\n' "$VPN_PASSWORD" | go run ./cmd/fortivpn inspect vpn.example.com \
+printf '%s\n' "$VPN_PASSWORD" | go run ./cmd/fortivpn debug sslvpn inspect vpn.example.com \
   --username alice --password-stdin
 ```
 
@@ -180,9 +189,18 @@ cookie and credential values are never printed.
 ### SAML
 
 ```sh
-go run ./cmd/fortivpn inspect vpn.example.com \
-  --saml --realm employees --timeout 10m
+go run ./cmd/fortivpn debug sslvpn inspect vpn.example.com \
+  --saml --username alice@company.example --realm employees --timeout 10m
 ```
+
+To suggest a default account for SSL-VPN or IPsec SAML, set `username` in the
+profile or group. Use `--username` to override it for one connection.
+For SSL-VPN, the client reads the gateway's SAML redirect and opens the identity
+provider's sign-in URL with `login_hint`. If the gateway requires a browser
+session cookie or an interactive page first, the browser starts at the gateway
+and preselection depends on the gateway forwarding the hint. For IPsec, the
+client adds the hint to the browser URL returned by FortiGate. The provider
+controls whether it shows the account picker.
 
 On macOS, SAML opens Google Chrome by default. Select another browser with:
 
@@ -208,32 +226,32 @@ lsof -nP -iTCP:8020 -sTCP:LISTEN
 
 Do not use a short `--timeout` for SAML; the default is five minutes.
 
-## Inspect the FortiGate allocation
+## SSL-VPN diagnostics
 
-`inspect` authenticates and prints the assigned addresses, DNS entries,
+`debug sslvpn inspect` authenticates and prints the assigned addresses, DNS entries,
 split-tunnel routes, MTU, and supported tunnel methods. It does not create an
 interface or change the system network configuration.
 
 ```sh
-go run ./cmd/fortivpn inspect vpn.example.com --username alice
+go run ./cmd/fortivpn debug sslvpn inspect vpn.example.com --username alice
+```
+
+`debug sslvpn probe` authenticates and checks that the FortiClient 7+
+`/remote/sslvpn-tunnel2` endpoint accepts the tunnel handshake.
+
+```sh
+go run ./cmd/fortivpn debug sslvpn probe vpn.example.com --username alice
 ```
 
 ## Connect the VPN
 
-`tunnel probe` validates the authenticated FortiClient 7+
-`/remote/sslvpn-tunnel2` endpoint without changing the local machine:
-
-```sh
-go run ./cmd/fortivpn tunnel probe vpn.example.com --username alice
-```
-
-`tunnel connect` creates a temporary native TUN interface (`utunN` on macOS,
+`sslvpn connect` creates a temporary native TUN interface (`utunN` on macOS,
 `tunN` on Linux), configures the allocated addresses and MTU, installs the
 allocated split-tunnel routes, and forwards
 packets until `Ctrl-C`:
 
 ```sh
-sudo go run ./cmd/fortivpn tunnel connect vpn.example.com \
+sudo go run ./cmd/fortivpn sslvpn connect vpn.example.com \
   --username alice --ip-mode auto
 ```
 
@@ -243,7 +261,7 @@ but deliberately not applied globally.
 
 ### IP mode
 
-Use `--ip-mode` with `inspect`, `tunnel probe`, or `tunnel connect`.
+Use `--ip-mode` with `debug sslvpn inspect`, `debug sslvpn probe`, or `sslvpn connect`.
 
 | Mode | Behaviour |
 | --- | --- |
@@ -255,8 +273,8 @@ Use `--ip-mode` with `inspect`, `tunnel probe`, or `tunnel connect`.
 Examples:
 
 ```sh
-sudo go run ./cmd/fortivpn tunnel connect vpn.example.com --username alice --ip-mode ipv4
-sudo go run ./cmd/fortivpn tunnel connect vpn.example.com --username alice --ip-mode ipv6
+sudo go run ./cmd/fortivpn sslvpn connect vpn.example.com --username alice --ip-mode ipv4
+sudo go run ./cmd/fortivpn sslvpn connect vpn.example.com --username alice --ip-mode ipv6
 ```
 
 ## Native TUN smoke test
@@ -265,7 +283,7 @@ Create an independent interface without contacting a gateway or installing
 routes/DNS:
 
 ```sh
-sudo go run ./cmd/fortivpn tun create \
+sudo go run ./cmd/fortivpn debug tun create \
   --ipv4 10.20.4.12/32 --ipv4-gateway 10.20.4.1 \
   --ipv6 2001:db8:1234::12/128 --mtu 1400
 ```
@@ -274,7 +292,7 @@ The interface remains active until `Ctrl-C`.
 
 ## Diagnostics and TLS
 
-`--debug` prints redacted control-plane diagnostics, including endpoint paths,
+`--debug` on an SSL-VPN command prints redacted control-plane diagnostics, including endpoint paths,
 HTTP status, and cookie names. It never prints passwords, cookie values,
 tokens, or query-string values.
 
@@ -299,20 +317,28 @@ General Public License v3.0. See [LICENSE](LICENSE).
 controllato tramite VICI. Il prototipo Linux supporta il profilo di laboratorio
 IKEv2 PSK + EAP-MSCHAPv2 su UDP/NAT-T con split routing IPv4/IPv6.
 Il trasporto TCP sperimentale e il tunnel nativo macOS sono stati collaudati;
-SAML/MFA non è supportato dal backend IPsec.
+il flusso SAML IPsec con browser esterno è implementato ma non è ancora stato
+validato end-to-end contro il gateway di laboratorio e richiede FortiOS 7.6.1
+o successivo.
 
 Le credenziali possono essere lette dalla stessa configurazione usata dalla
 SSL-VPN. La configurazione selezionata fornisce `gateway`, `username`,
-`password`, `psk`, `ip_mode` e `timeout`. Le rotte sono ricavate dai traffic
-selector negoziati con il gateway; un selector `/0` abilita il full tunnel:
+`password`, `psk`, `ip_mode` e `timeout`. Per SAML, impostare `saml: true`,
+configurare la PSK e omettere la password. Il campo facoltativo `username`
+suggerisce l’account al browser. Con trasporto TCP, `saml_port`
+usa per default `tcp_port`; specificarlo quando FortiGate usa una porta SAML
+separata. Il bootstrap HTTPS verifica il certificato del FortiGate; per una
+diagnostica controllata con certificato di laboratorio è disponibile
+`--saml-insecure`. Le rotte sono ricavate dai traffic selector negoziati con il gateway;
+un selector `/0` abilita il full tunnel:
 
 ```sh
 fortivpn connect company/lab
 ```
 
 Il comando avanzato `fortivpn ipsec connect` e il vecchio `--credentials FILE`
-restano disponibili per compatibilità. SAML non è ancora supportato dal backend
-IPsec: l'istanza selezionata deve risolvere `saml: false`.
+restano disponibili per compatibilità. Il file legacy `--credentials` non può
+essere combinato con SAML.
 
 Vedi [backend e istruzioni di test](docs/ipsec-backend.md) e
 [configurazione del laboratorio](docs/ipsec-lab-reference.md). Il backend
@@ -320,3 +346,37 @@ IPsec resta separato da quello SSL-VPN.
 
 Il trasporto IPsec TCP sperimentale e la build macOS nativa sono descritti nella
 [reference macOS/TCP](docs/ipsec-macos-tcp.md).
+
+### Proposte crittografiche IPsec
+
+`ike_proposals` ed `esp_proposals` sono liste ordinate di proposte in sintassi
+strongSwan, disponibili in `globals`, gruppi e istanze. Ogni livello sostituisce
+l'intera lista ereditata. Le liste esplicite devono contenere almeno una proposta.
+Se omesse, entrambe usano `aes256-sha256-modp2048`, mantenendo il comportamento
+precedente. Le liste personalizzate vengono inviate senza aggiungere altre suite.
+
+```yaml
+instances:
+  - name: office
+    gateway: vpn.example.com
+    protocol: ipsec
+    remote_id: vpn.example.com
+    ike_proposals:
+      - aes256-sha256-prfsha256-modp2048
+    esp_proposals:
+      - aes256-sha256-modp2048
+```
+
+Completare il profilo con PSK e autenticazione. IKE specifica cifratura,
+integrità, PRF e gruppo DH; ESP specifica cifratura, integrità e gruppo PFS.
+Per AEAD, come AES-GCM, non aggiungere un algoritmo di integrità separato;
+per esempio `aes256gcm16-prfsha256-modp2048` per IKE e
+`aes256gcm16-modp2048` per ESP. Il gruppo ESP controlla lo scambio DH separato
+nei rekey; la prima CHILD_SA usa le chiavi derivate da IKE.
+
+Le opzioni CLI `--ike-proposals` e `--esp-proposals` accettano proposte separate
+da virgole, sia in `ipsec connect`/`connect` sia in `config add-instance`.
+La validazione locale controlla la sintassi; strongSwan verifica nomi,
+combinazioni e disponibilità degli algoritmi nei plugin. Le suite devono essere
+compatibili con il gateway; le alternative richiedono collaudo di interoperabilità.
+Vedi la [sintassi strongSwan](https://docs.strongswan.org/docs/latest/swanctl/swanctlConf.html).

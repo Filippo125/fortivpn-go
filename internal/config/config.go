@@ -4,6 +4,7 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Filippo125/fortivpn-go/internal/ipsecproposal"
 	"gopkg.in/yaml.v3"
 )
 
@@ -20,22 +22,25 @@ const maxConfigSize = 1 << 20
 // Config is the effective configuration after resolving global, group and
 // instance settings. Command-line flags may override these values afterwards.
 type Config struct {
-	Gateway   string
-	Port      int
-	Realm     string
-	Username  string
-	Password  string
-	PSK       string
-	SAML      bool
-	IPMode    string
-	Browser   string
-	Timeout   time.Duration
-	Insecure  bool
-	Protocol  string
-	RemoteID  string
-	Transport string
-	TCPPort   int
-	Socket    string
+	IKEProposals []string
+	ESPProposals []string
+	Gateway      string
+	Port         int
+	Realm        string
+	Username     string
+	Password     string
+	PSK          string
+	SAML         bool
+	IPMode       string
+	Browser      string
+	Timeout      time.Duration
+	Insecure     bool
+	Protocol     string
+	RemoteID     string
+	Transport    string
+	TCPPort      int
+	SAMLPort     int
+	Socket       string
 }
 
 // File is the structured representation used by JSON and YAML files.
@@ -46,18 +51,21 @@ type File struct {
 }
 
 type Globals struct {
-	Insecure  *bool     `json:"insecure,omitempty" yaml:"insecure,omitempty"`
-	IPMode    *string   `json:"ip_mode,omitempty" yaml:"ip_mode,omitempty"`
-	Timeout   *Duration `json:"timeout,omitempty" yaml:"timeout,omitempty"`
-	Browser   *string   `json:"browser,omitempty" yaml:"browser,omitempty"`
-	Username  *string   `json:"username,omitempty" yaml:"username,omitempty"`
-	Password  *string   `json:"password,omitempty" yaml:"password,omitempty"`
-	PSK       *string   `json:"psk,omitempty" yaml:"psk,omitempty"`
-	Protocol  *string   `json:"protocol,omitempty" yaml:"protocol,omitempty"`
-	RemoteID  *string   `json:"remote_id,omitempty" yaml:"remote_id,omitempty"`
-	Transport *string   `json:"transport,omitempty" yaml:"transport,omitempty"`
-	TCPPort   *int      `json:"tcp_port,omitempty" yaml:"tcp_port,omitempty"`
-	Socket    *string   `json:"socket,omitempty" yaml:"socket,omitempty"`
+	IKEProposals []string  `json:"ike_proposals,omitempty" yaml:"ike_proposals,omitempty"`
+	ESPProposals []string  `json:"esp_proposals,omitempty" yaml:"esp_proposals,omitempty"`
+	Insecure     *bool     `json:"insecure,omitempty" yaml:"insecure,omitempty"`
+	IPMode       *string   `json:"ip_mode,omitempty" yaml:"ip_mode,omitempty"`
+	Timeout      *Duration `json:"timeout,omitempty" yaml:"timeout,omitempty"`
+	Browser      *string   `json:"browser,omitempty" yaml:"browser,omitempty"`
+	Username     *string   `json:"username,omitempty" yaml:"username,omitempty"`
+	Password     *string   `json:"password,omitempty" yaml:"password,omitempty"`
+	PSK          *string   `json:"psk,omitempty" yaml:"psk,omitempty"`
+	Protocol     *string   `json:"protocol,omitempty" yaml:"protocol,omitempty"`
+	RemoteID     *string   `json:"remote_id,omitempty" yaml:"remote_id,omitempty"`
+	Transport    *string   `json:"transport,omitempty" yaml:"transport,omitempty"`
+	TCPPort      *int      `json:"tcp_port,omitempty" yaml:"tcp_port,omitempty"`
+	SAMLPort     *int      `json:"saml_port,omitempty" yaml:"saml_port,omitempty"`
+	Socket       *string   `json:"socket,omitempty" yaml:"socket,omitempty"`
 }
 
 type Group struct {
@@ -124,6 +132,34 @@ func Load(path string, instance ...string) (Config, error) {
 	return resolve(path, info, file, selected)
 }
 
+// LoadForGateway selects an instance by its gateway. An unmatched gateway uses
+// only global defaults, so settings from another VPN are never inherited.
+func LoadForGateway(path, gateway string) (Config, error) {
+	file, info, err := loadFile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	if err := validateFile(path, info, file); err != nil {
+		return Config{}, err
+	}
+	selected := ""
+	for _, current := range file.Instances {
+		if !strings.EqualFold(current.Gateway, gateway) {
+			continue
+		}
+		if selected != "" {
+			return Config{}, fmt.Errorf("config %q contains multiple instances for gateway %q; select one with --instance", path, gateway)
+		}
+		selected = selector(current.Group, current.Name)
+	}
+	if selected != "" {
+		return resolve(path, info, file, selected)
+	}
+	var cfg Config
+	applyGlobals(&cfg, file.Globals)
+	return cfg, nil
+}
+
 // InstanceSelectors returns the canonical selectors available in path. It is
 // used by shell completion and deliberately returns no configuration values.
 func InstanceSelectors(path string) ([]string, error) {
@@ -146,10 +182,19 @@ func InstanceSelectors(path string) ([]string, error) {
 // remains in its original JSON or YAML format.
 func AddInstance(path string, instance Instance) error {
 	file, info, err := loadFile(path)
-	if err != nil {
+	creating := errors.Is(err, os.ErrNotExist)
+	if err != nil && !creating {
 		return err
 	}
-	if hasSecrets(file) && info.Mode().Perm()&0o077 != 0 {
+	if instance.Group != "" {
+		if file.Groups == nil {
+			file.Groups = make(map[string]Group)
+		}
+		if _, exists := file.Groups[instance.Group]; !exists {
+			file.Groups[instance.Group] = Group{}
+		}
+	}
+	if !creating && hasSecrets(file) && info.Mode().Perm()&0o077 != 0 {
 		return passwordPermissionsError(path)
 	}
 	file.Instances = append(file.Instances, instance)
@@ -163,11 +208,25 @@ func AddInstance(path string, instance Instance) error {
 		data, err = json.MarshalIndent(file, "", "  ")
 	case ".yaml", ".yml":
 		data, err = yaml.Marshal(file)
+	default:
+		return fmt.Errorf("unsupported config format %q: use .json, .yaml, or .yml", filepath.Ext(path))
 	}
 	if err != nil {
 		return fmt.Errorf("encode config %q: %w", path, err)
 	}
 	data = append(bytes.TrimRight(data, "\n"), '\n')
+	if creating {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return fmt.Errorf("create config directory: %w", err)
+		}
+		created, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return fmt.Errorf("create config %q: %w", path, err)
+		}
+		_, writeErr := created.Write(data)
+		closeErr := created.Close()
+		return errors.Join(writeErr, closeErr)
+	}
 	mode := info.Mode().Perm()
 	if hasSecrets(file) {
 		mode = 0o600
@@ -450,6 +509,12 @@ func containsSecret(values Globals) bool {
 }
 
 func applyGlobals(cfg *Config, values Globals) {
+	if values.IKEProposals != nil {
+		cfg.IKEProposals = append([]string{}, values.IKEProposals...)
+	}
+	if values.ESPProposals != nil {
+		cfg.ESPProposals = append([]string{}, values.ESPProposals...)
+	}
 	applyBool(&cfg.Insecure, values.Insecure)
 	if values.IPMode != nil {
 		cfg.IPMode = *values.IPMode
@@ -481,6 +546,9 @@ func applyGlobals(cfg *Config, values Globals) {
 	if values.TCPPort != nil {
 		cfg.TCPPort = *values.TCPPort
 	}
+	if values.SAMLPort != nil {
+		cfg.SAMLPort = *values.SAMLPort
+	}
 	if values.Socket != nil {
 		cfg.Socket = *values.Socket
 	}
@@ -502,6 +570,14 @@ func validateIPMode(value string) error {
 }
 
 func validateConnectionSettings(scope string, values Globals) error {
+	for name, proposals := range map[string][]string{"ike_proposals": values.IKEProposals, "esp_proposals": values.ESPProposals} {
+		if proposals != nil && len(proposals) == 0 {
+			return fmt.Errorf("%s: %s must contain at least one proposal", scope, name)
+		}
+		if err := ipsecproposal.Validate(proposals); err != nil {
+			return fmt.Errorf("%s: %s: %w", scope, name, err)
+		}
+	}
 	if values.Protocol != nil {
 		protocol := strings.ToLower(strings.TrimSpace(*values.Protocol))
 		if protocol != "" && protocol != "sslvpn" && protocol != "ipsec" {
@@ -516,6 +592,9 @@ func validateConnectionSettings(scope string, values Globals) error {
 	}
 	if values.TCPPort != nil && (*values.TCPPort < 1 || *values.TCPPort > 65535) {
 		return fmt.Errorf("%s: tcp_port must be between 1 and 65535", scope)
+	}
+	if values.SAMLPort != nil && (*values.SAMLPort < 1 || *values.SAMLPort > 65535) {
+		return fmt.Errorf("%s: saml_port must be between 1 and 65535", scope)
 	}
 	if values.Socket != nil && *values.Socket != "" && !filepath.IsAbs(*values.Socket) {
 		return fmt.Errorf("%s: socket must be an absolute path", scope)

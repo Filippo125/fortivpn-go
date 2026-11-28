@@ -29,7 +29,8 @@ esterno resta IPv4 anche quando il tunnel trasporta IPv6.
 Il client `fortivpn-go` espone il comando sperimentale `fortivpn ipsec connect`.
 Prerequisiti, credenziali e comandi sono descritti nella
 [reference del backend](ipsec-backend.md).
-TCP, SAML e MFA saranno oggetto di prove successive.
+TCP è stato provato successivamente. Il flusso SAML/MFA con browser esterno è
+implementato nel client, ma resta da provare contro questo gateway.
 
 ## Dati dell’installazione
 

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/Filippo125/fortivpn-go/internal/ipsec/tcptransport"
+	"github.com/Filippo125/fortivpn-go/internal/ipsecproposal"
 	"github.com/Filippo125/fortivpn-go/internal/network"
 	"github.com/Filippo125/fortivpn-go/internal/session"
 	"github.com/strongswan/govici/vici"
@@ -28,21 +29,28 @@ func (Secret) String() string   { return "<redacted>" }
 func (Secret) GoString() string { return "<redacted>" }
 
 type Options struct {
-	Transport  string
-	TCPPort    uint16
-	SocketPath string
-	Gateway    netip.Addr
-	RemoteID   string
-	Username   string
-	Password   Secret
-	PSK        Secret
-	IPMode     network.IPMode
+	IKEProposals []string
+	ESPProposals []string
+	Transport    string
+	TCPPort      uint16
+	SocketPath   string
+	Gateway      netip.Addr
+	RemoteID     string
+	Username     string
+	Password     Secret
+	PSK          Secret
+	IPMode       network.IPMode
 }
 
 // Validate restricts this prototype to the verified profile. The backend
 // proposes broad traffic selectors and uses the selectors negotiated by the
 // gateway as routes, including default selectors for full-tunnel profiles.
 func (o Options) Validate() error {
+	for name, proposals := range map[string][]string{"IKE": o.IKEProposals, "ESP": o.ESPProposals} {
+		if err := ipsecproposal.Validate(proposals); err != nil {
+			return fmt.Errorf("IPsec %s proposals: %w", name, err)
+		}
+	}
 	if o.Transport != "" && o.Transport != "udp" && o.Transport != "tcp" {
 		return errors.New("IPsec transport must be udp or tcp")
 	}
@@ -245,14 +253,14 @@ func (b *Backend) childSelectors() []string {
 func (b *Backend) config(name string) map[string]any {
 	children := map[string]any{}
 	for i, selector := range b.childSelectors() {
-		children[childName(name, i)] = map[string]any{"local_ts": []string{"dynamic"}, "remote_ts": []string{selector}, "esp_proposals": []string{"aes256-sha256-modp2048"}, "start_action": "none", "dpd_action": "clear", "close_action": "none", "rekey_time": "3000s", "life_time": "3600s"}
+		children[childName(name, i)] = map[string]any{"local_ts": []string{"dynamic"}, "remote_ts": []string{selector}, "esp_proposals": ipsecproposal.Effective(b.options.ESPProposals), "start_action": "none", "dpd_action": "clear", "close_action": "none", "rekey_time": "3000s", "life_time": "3600s"}
 	}
 	vips := []string{"0.0.0.0"}
 	if b.options.IPMode == network.IPModeDualStack {
 		vips = append(vips, "::")
 	}
 	cfg := map[string]any{
-		"version": "2", "remote_addrs": []string{b.options.Gateway.String()}, "proposals": []string{"aes256-sha256-modp2048"}, "vips": vips, "encap": "yes", "mobike": "no", "dpd_delay": "10s", "rekey_time": "14400s", "reauth_time": "0s",
+		"version": "2", "remote_addrs": []string{b.options.Gateway.String()}, "proposals": ipsecproposal.Effective(b.options.IKEProposals), "vips": vips, "encap": "yes", "mobike": "no", "dpd_delay": "10s", "rekey_time": "14400s", "reauth_time": "0s",
 		"local":  map[string]any{"auth": "eap-mschapv2", "id": b.options.Username, "eap_id": b.options.Username},
 		"remote": map[string]any{"auth": "psk", "id": b.options.RemoteID}, "children": children,
 	}

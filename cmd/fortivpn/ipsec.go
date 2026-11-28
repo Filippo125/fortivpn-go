@@ -23,21 +23,25 @@ const ipsecUsage = `Experimental IKEv2 PSK/EAP client (dedicated strongSwan daem
 Usage: fortivpn ipsec connect [gateway] --remote-id ID [options]
   --config PATH        JSON or YAML configuration file
   --instance SELECTOR  Instance in group/instance form
-  --username USER      EAP username (defaults to the selected configuration)
+  --username USER      EAP username or optional SAML login hint (defaults to config)
   --password PASSWORD  EAP password (defaults to config; visible in process arguments)
   --password-stdin     Read the EAP password from standard input
   --psk PSK            Pre-shared key (defaults to config; visible in process arguments)
   --credentials FILE   Legacy mode-0600 IPsec credentials JSON
   --transport MODE     udp or experimental tcp (default udp)
   --tcp-port PORT      Remote TCP port (default 4500 with TCP)
+  --saml[=BOOL]        Authenticate with SAML through the browser
+  --saml-port PORT     SAML HTTPS port (default TCP port with TCP, otherwise 1001)
+  --saml-insecure      Skip SAML gateway certificate verification (testing only)
+  --browser BROWSER    SAML browser (default chrome; use default for system browser)
   --socket PATH        Local VICI socket (default /var/run/charon.vici)
   --ip-mode MODE       ipv4 or dual (default ipv4)
-  --timeout DURATION   Setup deadline (default 30s)
+  --timeout DURATION   Setup deadline (default 30s, or 5m with SAML)
   --duration DURATION  Disconnect after this interval (default until Ctrl-C)
 The selected configuration supplies gateway, credentials and IPsec connection defaults.
 Routes are obtained from the traffic selectors negotiated with the gateway.
 The daemon owns routes and addresses. Disable resolve, osx-attr and updown plugins.
-SAML and the SSL-VPN port, realm and insecure settings do not apply to IPsec.
+The SSL-VPN port, realm and insecure settings do not apply to IPsec.
 `
 
 type legacyRouteFlags []string
@@ -67,10 +71,16 @@ func runIPsec(args []string, out io.Writer) error {
 	password := fs.String("password", fileConfig.Password, "")
 	passwordStdin := fs.Bool("password-stdin", false, "")
 	psk := fs.String("psk", fileConfig.PSK, "")
+	ikeProposals := fs.String("ike-proposals", strings.Join(fileConfig.IKEProposals, ","), "")
+	espProposals := fs.String("esp-proposals", strings.Join(fileConfig.ESPProposals, ","), "")
 	remoteID := fs.String("remote-id", fileConfig.RemoteID, "")
 	socket := fs.String("socket", defaultString(fileConfig.Socket, "/var/run/charon.vici"), "")
 	transport := fs.String("transport", defaultString(fileConfig.Transport, "udp"), "")
 	tcpPort := fs.Uint("tcp-port", uint(fileConfig.TCPPort), "")
+	saml := fs.Bool("saml", fileConfig.SAML, "")
+	samlPort := fs.Uint("saml-port", uint(fileConfig.SAMLPort), "")
+	samlInsecure := fs.Bool("saml-insecure", false, "")
+	browser := fs.String("browser", defaultString(fileConfig.Browser, "chrome"), "")
 	mode := fs.String("ip-mode", defaultString(fileConfig.IPMode, "ipv4"), "")
 	timeout := fs.Duration("timeout", defaultDuration(fileConfig.Timeout, 30*time.Second), "")
 	duration := fs.Duration("duration", 0, "")
@@ -99,13 +109,19 @@ func runIPsec(args []string, out io.Writer) error {
 	if configPath != "" && *credentials != "" {
 		return errors.New("choose either --config or --credentials")
 	}
-	if fileConfig.SAML {
-		return errors.New("IPsec does not support SAML; set saml: false for this instance")
-	}
 	if *timeout <= 0 || *duration < 0 {
 		return errors.New("IPsec timeout must be positive and duration non-negative")
 	}
+	if *samlInsecure && !*saml {
+		return errors.New("--saml-insecure requires --saml")
+	}
+	if *saml && !flagWasSet(fs, "timeout") && fileConfig.Timeout == 0 {
+		*timeout = 5 * time.Minute
+	}
 	if *credentials != "" {
+		if *saml {
+			return errors.New("--credentials cannot be combined with IPsec SAML")
+		}
 		credentialsConfig, loadErr := appconfig.LoadIPsecCredentials(*credentials)
 		if loadErr != nil {
 			return loadErr
@@ -132,10 +148,10 @@ func runIPsec(args []string, out io.Writer) error {
 	if *passwordStdin && !flagWasSet(fs, "password") {
 		*password = ""
 	}
-	if *username == "" {
+	if !*saml && *username == "" {
 		return errors.New("IPsec requires a username in --config or --username")
 	}
-	passwordValue, err := passwordForAuthentication(false, *username, *password, *passwordStdin, os.Stdin, os.Stderr)
+	passwordValue, err := passwordForAuthentication(*saml, *username, *password, *passwordStdin, os.Stdin, os.Stderr)
 	if err != nil {
 		return err
 	}
@@ -149,25 +165,52 @@ func runIPsec(args []string, out io.Writer) error {
 	if *tcpPort > 65535 {
 		return errors.New("invalid IPsec TCP port")
 	}
+	if *samlPort > 65535 {
+		return errors.New("invalid IPsec SAML port")
+	}
+	transportValue := strings.ToLower(strings.TrimSpace(*transport))
+	if transportValue != "udp" && transportValue != "tcp" {
+		return errors.New("IPsec transport must be udp or tcp")
+	}
+	*transport = transportValue
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	setup, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
+	if *saml {
+		port := ipsecSAMLPort(*transport, uint16(*tcpPort), uint16(*samlPort))
+		authenticator := &ipsec.SAMLAuthenticator{
+			Gateway:            gateway,
+			Port:               port,
+			LoginHint:          *username,
+			InsecureSkipVerify: *samlInsecure,
+			OpenURL:            samlBrowser(*browser, out),
+			OnCallbackListener: samlCallbackListener(out),
+		}
+		credentials, authErr := authenticator.Authenticate(setup)
+		if authErr != nil {
+			return authErr
+		}
+		*username = credentials.Username
+		passwordValue = string(credentials.Token)
+	}
 	gatewayAddress, err := resolveIPsecGateway(setup, gateway)
 	if err != nil {
 		return err
 	}
 	opts := ipsec.Options{
-		Gateway:    gatewayAddress,
-		Username:   *username,
-		Password:   ipsec.Secret(passwordValue),
-		PSK:        ipsec.Secret(*psk),
-		Transport:  *transport,
-		TCPPort:    uint16(*tcpPort),
-		RemoteID:   *remoteID,
-		SocketPath: *socket,
-		IPMode:     ipMode,
+		IKEProposals: splitProposals(*ikeProposals),
+		ESPProposals: splitProposals(*espProposals),
+		Gateway:      gatewayAddress,
+		Username:     *username,
+		Password:     ipsec.Secret(passwordValue),
+		PSK:          ipsec.Secret(*psk),
+		Transport:    *transport,
+		TCPPort:      uint16(*tcpPort),
+		RemoteID:     *remoteID,
+		SocketPath:   *socket,
+		IPMode:       ipMode,
 	}
 	backend, err := ipsec.New(opts)
 	if err != nil {
@@ -200,6 +243,19 @@ func runIPsec(args []string, out io.Writer) error {
 	return active.Run(ctx)
 }
 
+func ipsecSAMLPort(transport string, tcpPort, samlPort uint16) uint16 {
+	if samlPort != 0 {
+		return samlPort
+	}
+	if transport == "tcp" {
+		if tcpPort != 0 {
+			return tcpPort
+		}
+		return 4500
+	}
+	return 1001
+}
+
 func parseIPsecMode(value string) (network.IPMode, error) {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "", "auto", "ipv4":
@@ -225,4 +281,15 @@ func resolveIPsecGateway(ctx context.Context, value string) (netip.Addr, error) 
 		}
 	}
 	return netip.Addr{}, fmt.Errorf("IPsec gateway %q has no IPv4 address", value)
+}
+
+func splitProposals(value string) []string {
+	if value == "" {
+		return []string{}
+	}
+	parts := strings.Split(value, ",")
+	for i := range parts {
+		parts[i] = strings.TrimSpace(parts[i])
+	}
+	return parts
 }

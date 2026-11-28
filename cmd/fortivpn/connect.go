@@ -40,12 +40,6 @@ func runConnect(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if path == "" {
-		path, err = defaultConfigPath()
-		if err != nil {
-			return err
-		}
-	}
 	cfg, err := appconfig.Load(path, selector)
 	if err != nil {
 		return err
@@ -63,7 +57,7 @@ func runConnect(args []string, out io.Writer) error {
 	case "ipsec":
 		return runIPsec(append([]string{"connect"}, backendArgs...), out)
 	case "sslvpn":
-		return runTunnelConnect(backendArgs, out)
+		return runSSLVPNConnect(backendArgs, out)
 	default:
 		return fmt.Errorf("instance %q has unsupported protocol %q", selector, protocol)
 	}

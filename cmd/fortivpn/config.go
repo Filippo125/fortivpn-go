@@ -11,19 +11,22 @@ import (
 )
 
 const addInstanceUsage = `Usage:
-  fortivpn config add-instance --config FILE --instance <group/instance> [options]
+  fortivpn config add-instance [--config FILE] --instance <group/instance> [options]
 
 Instance options:
   --gateway <host>       FortiGate hostname or address
   --protocol <protocol>  sslvpn or ipsec (default sslvpn)
   --port <port>          Gateway HTTPS port
   --realm <realm>        Authentication realm
-  --username <username>  VPN username
+  --username <username>  VPN username or optional SAML login hint
   --password <password>  VPN password (visible in process arguments)
   --psk <psk>            IPsec pre-shared key (visible in process arguments)
+  --ike-proposals LIST  IKE proposals, comma-separated strongSwan syntax
+  --esp-proposals LIST  ESP proposals, comma-separated strongSwan syntax
   --remote-id <id>       IPsec gateway identity
   --transport <mode>     IPsec transport: udp or tcp
   --tcp-port <port>      IPsec TCP port
+  --saml-port <port>     IPsec SAML HTTPS port
   --socket <path>        Dedicated strongSwan VICI socket
   --saml[=true|false]     Enable or disable SAML
   --ip-mode <mode>       auto, ipv4, ipv6, or dual
@@ -55,9 +58,12 @@ func runAddInstance(args []string, out io.Writer) error {
 	username := fs.String("username", "", "")
 	password := fs.String("password", "", "")
 	psk := fs.String("psk", "", "")
+	ikeProposals := fs.String("ike-proposals", "", "")
+	espProposals := fs.String("esp-proposals", "", "")
 	remoteID := fs.String("remote-id", "", "")
 	transport := fs.String("transport", "", "")
 	tcpPort := fs.Int("tcp-port", 0, "")
+	samlPort := fs.Int("saml-port", 0, "")
 	socket := fs.String("socket", "", "")
 	ipMode := fs.String("ip-mode", "", "")
 	browser := fs.String("browser", "", "")
@@ -72,8 +78,15 @@ func runAddInstance(args []string, out io.Writer) error {
 	if fs.NArg() != 0 {
 		return fmt.Errorf("config add-instance does not accept positional arguments\n%s", addInstanceUsage)
 	}
-	if *path == "" || *selector == "" {
-		return errors.New("config add-instance requires --config and --instance")
+	if *selector == "" {
+		return errors.New("config add-instance requires --instance")
+	}
+	if *path == "" {
+		resolved, err := defaultConfigPath()
+		if err != nil {
+			return err
+		}
+		*path = resolved
 	}
 	group, name, err := appconfig.ParseInstanceSelector(*selector)
 	if err != nil {
@@ -95,6 +108,12 @@ func runAddInstance(args []string, out io.Writer) error {
 	if flagWasSet(fs, "psk") {
 		instance.PSK = psk
 	}
+	if flagWasSet(fs, "ike-proposals") {
+		instance.IKEProposals = splitProposals(*ikeProposals)
+	}
+	if flagWasSet(fs, "esp-proposals") {
+		instance.ESPProposals = splitProposals(*espProposals)
+	}
 	if flagWasSet(fs, "remote-id") {
 		instance.RemoteID = remoteID
 	}
@@ -103,6 +122,9 @@ func runAddInstance(args []string, out io.Writer) error {
 	}
 	if flagWasSet(fs, "tcp-port") {
 		instance.TCPPort = tcpPort
+	}
+	if flagWasSet(fs, "saml-port") {
+		instance.SAMLPort = samlPort
 	}
 	if flagWasSet(fs, "socket") {
 		instance.Socket = socket

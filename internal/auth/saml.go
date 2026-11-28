@@ -17,6 +17,7 @@ import (
 
 type SAMLAuthenticator struct {
 	Realm              string
+	LoginHint          string
 	OpenURL            func(string) error
 	OnCallbackListener func(string)
 }
@@ -69,20 +70,16 @@ func (a *SAMLAuthenticator) Authenticate(ctx context.Context, client *fortinet.C
 		a.OnCallbackListener(callbackURL)
 	}
 
-	loginURL := url.URL{Scheme: "https", Host: client.Gateway(), Path: "/remote/saml/start"}
-	query := loginURL.Query()
-	query.Set("redirect", "1")
-	if a.Realm != "" {
-		query.Set("realm", a.Realm)
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	query.Set("local_port", strconv.Itoa(port))
-	loginURL.RawQuery = query.Encode()
 	open := a.OpenURL
 	if open == nil {
 		open = OpenBrowser
 	}
-	if err := open(loginURL.String()); err != nil {
+	startURL := a.startURL(client.Gateway(), listener.Addr().(*net.TCPAddr).Port)
+	browserURL := client.SAMLBrowserURL(ctx, startURL, a.LoginHint)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := open(browserURL); err != nil {
 		return nil, fmt.Errorf("open SAML browser: %w", err)
 	}
 
@@ -100,6 +97,19 @@ func (a *SAMLAuthenticator) Authenticate(ctx context.Context, client *fortinet.C
 	case <-ctx.Done():
 		return nil, fmt.Errorf("wait for SAML callback: %w", ctx.Err())
 	}
+}
+
+func (a *SAMLAuthenticator) startURL(gateway string, callbackPort int) string {
+	loginURL := url.URL{Scheme: "https", Host: gateway, Path: "/remote/saml/start"}
+	query := url.Values{"redirect": {"1"}, "local_port": {strconv.Itoa(callbackPort)}}
+	if a.Realm != "" {
+		query.Set("realm", a.Realm)
+	}
+	if hint := strings.TrimSpace(a.LoginHint); hint != "" {
+		query.Set("login_hint", hint)
+	}
+	loginURL.RawQuery = query.Encode()
+	return loginURL.String()
 }
 
 // OpenBrowser uses the operating system's standard URL handler.

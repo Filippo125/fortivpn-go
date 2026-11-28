@@ -1,23 +1,22 @@
 # IPsec TCP e runtime macOS nativo
 
-Runtime, CLI e credenziali devono risiedere in una cartella privata esclusa da
-Git. Password e PSK del profilo di laboratorio vanno salvate in
-`credentials.json` con permessi 0600. Lo script richiede esplicitamente runtime,
-client, credenziali, identità remota e route, senza valori ambientali predefiniti:
+Runtime, CLI e configurazione devono risiedere in una cartella privata esclusa
+da Git. Password e PSK del profilo di laboratorio vanno salvate nel file di
+configurazione con permessi `0600`. Lo script richiede esplicitamente runtime,
+client, configurazione e selettore dell'istanza, senza valori ambientali
+predefiniti:
 
 ```sh
 sudo /path/to/fortivpn-go/scripts/run-ipsec-macos.sh \
-  /private/runtime /private/fortivpn /private/credentials.json \
-  vpn.example.test 198.51.100.0/24 2001:db8:100::/64
+  /private/runtime /private/fortivpn /private/config.yaml company/macos-lab
 ```
 
 I percorsi riportati sotto sono placeholder e devono essere sostituiti con
 directory private locali.
 
-Stato del 2026-09-08: adattatore Go implementato; runtime strongSwan compilato
-nativamente su macOS arm64. Test Go con race detector superati
-sul Mac. Il collaudo del tunnel macOS con privilegi amministrativi è ancora
-pendente: la compilazione e i test del trasporto non provano utun e routing.
+Stato del 2026-09-19: adattatore Go e runtime strongSwan compilati nativamente
+su macOS arm64. Test Go con race detector superati. Il collaudo nativo sul
+gateway di laboratorio ha verificato TCP/4500, utun, route e traffico IPv4/IPv6.
 
 ## Architettura
 
@@ -47,19 +46,35 @@ implementazione di tutte le estensioni RFC 9329 (MOBIKE/redirect/TLS esclusi).
 
 ## Build macOS
 
-Prerequisiti: Go, Command Line Tools Apple, un'installazione OpenSSL esistente.
-Lo script non usa Homebrew per installare pacchetti e non installa servizi.
-Richiede i sorgenti strongSwan **5.9.14**, già estratti, e una destinazione privata.
-Il runtime è una build locale, non un bundle autonomo firmato/notarizzato.
+Prerequisiti: Go, Command Line Tools Apple e OpenSSL 3. La build usa Homebrew
+solo per individuare OpenSSL, non installa pacchetti o servizi. Il `Makefile`
+scarica ed estrae strongSwan **5.9.14** in una destinazione privata. Il runtime
+è una build locale, non un bundle autonomo firmato/notarizzato.
 
 Archivio upstream: `https://download.strongswan.org/strongswan-5.9.14.tar.bz2`.
 SHA-256 verificato per la build:
 `728027ddda4cb34c67c4cec97d3ddb8c274edfbabdaeecf7e74693b54fc33678`.
 
+La build completa e riproducibile scarica l'archivio, ne verifica lo SHA-256,
+applica le patch macOS, compila strongSwan e infine compila il client Go:
+
 ```sh
-./scripts/build-ipsec-macos.sh /percorso/strongswan-5.9.14 /percorso/runtime
-# Su Intel o con OpenSSL altrove, impostare OPENSSL_PREFIX al percorso corretto.
-go build -o /percorso/fortivpn ./cmd/fortivpn
+make macos-ipsec
+```
+
+Per impostazione predefinita gli artefatti vengono creati in `.local/ipsec`:
+il client è `.local/ipsec/fortivpn` e il runtime è `.local/ipsec/runtime`.
+La directory privata può essere cambiata, senza includere spazi nel percorso:
+
+```sh
+make macos-ipsec BUILD_ROOT=/percorso/privato/ipsec
+```
+
+Il `Makefile` rileva OpenSSL 3 tramite Homebrew. Su Intel o con OpenSSL installato
+altrove, specificare il prefisso:
+
+```sh
+make macos-ipsec OPENSSL_PREFIX=/percorso/openssl@3
 ```
 
 La build abilita ESP userspace, kernel-pfroute, VICI, socket-default, KDF,
@@ -73,6 +88,26 @@ Generare credenziali dedicate e salvarle fuori dal repository con permessi
 `0600`. Usare percorsi privati scelti localmente; nessuna credenziale o
 posizione reale deve essere inclusa nel repository.
 
+Configurare l'istanza IPsec nello stesso formato usato dalle connessioni
+SSL-VPN. Lo script sovrascrive soltanto il percorso del socket VICI, perché
+dipende dal runtime scelto per la prova:
+
+```yaml
+instances:
+  - name: macos-lab
+    group: company
+    protocol: ipsec
+    gateway: vpn.example.test
+    remote_id: vpn.example.test
+    username: vpn-test-user
+    password: PASSWORD_DI_LABORATORIO
+    psk: PSK_DI_LABORATORIO
+    saml: false
+    ip_mode: dual
+    transport: tcp
+    tcp_port: 4500
+```
+
 La prova richiede sudo per creare interfacce e modificare le route; inserire
 la password del Mac soltanto nel proprio Terminale. Nel workspace attuale:
 
@@ -80,10 +115,8 @@ la password del Mac soltanto nel proprio Terminale. Nel workspace attuale:
 sudo ./scripts/run-ipsec-macos.sh \
  /percorso/privato/runtime \
  /percorso/privato/fortivpn \
- /percorso/privato/credentials.json \
- vpn.example.test \
- 198.51.100.0/24 \
- 2001:db8:100::/64
+ /percorso/privato/config.yaml \
+ company/macos-lab
 ```
 
 Lo script avvia il daemon dedicato, limita il socket VICI al proprietario,
@@ -94,13 +127,15 @@ nuove utun, non un'eventuale SSL-VPN già collegata alle stesse reti.
 Per l'uso manuale con daemon già avviato:
 
 ```sh
-sudo /percorso/fortivpn ipsec connect \
- --socket /percorso/runtime/run/charon.vici \
- --credentials /percorso/privato/credentials.json \
- --remote-id 192.0.2.10 \
- --transport tcp --tcp-port 4500 --ip-mode dual \
- --route 198.51.100.0/24 --route 2001:db8:100::/64
+sudo /percorso/fortivpn connect company/macos-lab \
+ --config /percorso/privato/config.yaml \
+ --socket /percorso/runtime/run/charon.vici
 ```
+
+Le rotte IPv4/IPv6 non vengono passate dalla CLI: strongSwan le installa dai
+traffic selector negoziati nelle CHILD_SA. Sono validi sia prefissi split sia
+il selector `/0` per un full tunnel. Il vecchio `--route` è accettato ma
+ignorato esclusivamente per compatibilità con script precedenti.
 
 ## Risultati sul gateway
 
@@ -125,9 +160,11 @@ di ingresso, mantenendone le sorgenti ristrette. Il profilo `ipsec-lab` usa
 `udp-fallback-tcp`, così rimane disponibile anche il backend UDP esistente.
 La SSL-VPN continua a occupare TCP/443. Non è stato modificato il suo endpoint.
 
-Restano aperti: verifica nativa del tunnel, collaudo macOS Intel, prestazioni,
-soak test, sleep/wake, packaging e gestione del servizio privilegiato. DNS,
-SAML/MFA, autenticazione a certificati e TCP con TLS non sono implementati.
+Restano aperti: collaudo macOS Intel, prestazioni, soak test, sleep/wake,
+packaging e gestione del servizio privilegiato. DNS,
+autenticazione a certificati e TCP con TLS non sono implementati. Il flusso
+SAML/MFA con browser esterno è disponibile in forma sperimentale, ma deve ancora
+essere collaudato end-to-end sul gateway.
 
 ## Fonti
 

@@ -37,8 +37,9 @@ decision is provisional for the cross-platform release. See the
 
 The stable `--protocol`/INI integration in step 3 is still deferred. Existing
 SSL-VPN options are unchanged; the experimental command uses separate
-credential and identity inputs. TCP, SAML, certificates and operational soak
-tests remain pending.
+credential and identity inputs. TCP is implemented; the external-browser SAML
+flow is implemented but still needs gateway-backed interoperability tests.
+Certificates and operational soak tests remain pending.
 
 ## Motivation and scope
 

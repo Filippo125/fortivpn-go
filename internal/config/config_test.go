@@ -69,6 +69,7 @@ globals:
   protocol: ipsec
   transport: tcp
   tcp_port: 4500
+  saml_port: 20443
 instances:
   - name: office
     gateway: vpn.example.test
@@ -79,7 +80,7 @@ instances:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Protocol != "ipsec" || cfg.RemoteID != "gateway.example.test" || cfg.Transport != "tcp" || cfg.TCPPort != 4500 || cfg.Socket != "/private/runtime/charon.vici" {
+	if cfg.Protocol != "ipsec" || cfg.RemoteID != "gateway.example.test" || cfg.Transport != "tcp" || cfg.TCPPort != 4500 || cfg.SAMLPort != 20443 || cfg.Socket != "/private/runtime/charon.vici" {
 		t.Fatalf("IPsec settings = %#v", cfg)
 	}
 }
@@ -264,7 +265,7 @@ instances: []
 	}
 }
 
-func TestAddInstanceRejectsDuplicateAndUnknownGroup(t *testing.T) {
+func TestAddInstanceRejectsDuplicateAndCreatesMissingGroup(t *testing.T) {
 	path := writeStructuredConfig(t, "fortivpn.json", `{
   "groups": {"company": {}},
   "instances": [{"name": "production", "group": "company", "gateway": "old.example.test"}]
@@ -274,8 +275,15 @@ func TestAddInstanceRejectsDuplicateAndUnknownGroup(t *testing.T) {
 		t.Fatalf("duplicate error = %v", err)
 	}
 	unknown := Instance{Name: "test", Group: "missing", Gateway: "test.example.test"}
-	if err := AddInstance(path, unknown); err == nil || !strings.Contains(err.Error(), "unknown group") {
-		t.Fatalf("unknown group error = %v", err)
+	if err := AddInstance(path, unknown); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path, "missing/test")
+	if err != nil || cfg.Gateway != "test.example.test" {
+		t.Fatalf("new group instance = %#v, %v", cfg, err)
+	}
+	if _, err := Load(path, "company/production"); err != nil {
+		t.Fatalf("existing group was not preserved: %v", err)
 	}
 }
 
@@ -332,4 +340,64 @@ func writeStructuredConfig(t *testing.T, name, body string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestProposalInheritance(t *testing.T) {
+	for _, format := range []string{"yaml", "json"} {
+		data := `globals:
+  ike_proposals: [aes256-sha256-modp2048]
+  esp_proposals: [aes256-sha256]
+groups:
+  work:
+    ike_proposals: [aes256gcm16-prfsha256-modp2048]
+instances:
+  - name: office
+    group: work
+    gateway: vpn.example.test
+    esp_proposals: [aes256gcm16-modp2048]
+`
+		if format == "json" {
+			data = `{"globals":{"ike_proposals":["aes256-sha256-modp2048"],"esp_proposals":["aes256-sha256"]},"groups":{"work":{"ike_proposals":["aes256gcm16-prfsha256-modp2048"]}},"instances":[{"name":"office","group":"work","gateway":"vpn.example.test","esp_proposals":["aes256gcm16-modp2048"]}]}`
+		}
+		cfg, err := Load(writeStructuredConfig(t, "config."+format, data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cfg.IKEProposals) != 1 || cfg.IKEProposals[0] != "aes256gcm16-prfsha256-modp2048" || len(cfg.ESPProposals) != 1 || cfg.ESPProposals[0] != "aes256gcm16-modp2048" {
+			t.Fatalf("incorrect inheritance: %#v", cfg)
+		}
+	}
+	for _, value := range []string{`[]`, `[""]`, `["aes256,sha256"]`, `["aes256 sha256"]`} {
+		data := "instances:\n  - name: office\n    gateway: vpn.example.test\n    ike_proposals: " + value + "\n"
+		if _, err := Load(writeStructuredConfig(t, "invalid.yaml", data)); err == nil {
+			t.Fatalf("accepted %s", value)
+		}
+	}
+}
+
+func TestLoadForGateway(t *testing.T) {
+	path := writeStructuredConfig(t, "config.yaml", `
+globals:
+  browser: default
+instances:
+  - name: roma
+    gateway: roma.example.test
+    saml: true
+  - name: milano
+    gateway: milano.example.test
+    username: milano-user
+  - name: duplicate
+    gateway: milano.example.test
+`)
+	cfg, err := LoadForGateway(path, "roma.example.test")
+	if err != nil || !cfg.SAML || cfg.Gateway != "roma.example.test" {
+		t.Fatalf("matching gateway: %#v, %v", cfg, err)
+	}
+	cfg, err = LoadForGateway(path, "other.example.test")
+	if err != nil || cfg.Username != "" || cfg.SAML || cfg.Browser != "default" {
+		t.Fatalf("unmatched gateway: %#v, %v", cfg, err)
+	}
+	if _, err := LoadForGateway(path, "milano.example.test"); err == nil || !strings.Contains(err.Error(), "--instance") {
+		t.Fatalf("ambiguous gateway: %v", err)
+	}
 }
