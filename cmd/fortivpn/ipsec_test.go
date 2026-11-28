@@ -19,6 +19,14 @@ func TestIPsecDoesNotAcceptSSLVPNOptions(t *testing.T) {
 	}
 }
 
+func TestIPsecSAMLInsecureRequiresSAML(t *testing.T) {
+	var out bytes.Buffer
+	err := run([]string{"ipsec", "connect", "192.0.2.10", "--saml-insecure"}, &out)
+	if err == nil || !strings.Contains(err.Error(), "requires --saml") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
 func TestIPsecReadsCredentialsFromSelectedConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fortivpn.yaml")
 	config := `
@@ -51,16 +59,37 @@ instances:
 	}
 }
 
-func TestIPsecRejectsSAMLConfig(t *testing.T) {
+func TestIPsecAcceptsSAMLConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "fortivpn.yaml")
-	config := "instances:\n  - name: office\n    gateway: 192.0.2.10\n    saml: true\n"
+	config := "globals:\n  username: alice@example.test\ninstances:\n  - name: office\n    gateway: 192.0.2.10\n    saml: true\n"
 	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
 	err := run([]string{"ipsec", "connect", "--config", path}, &out)
-	if err == nil || !strings.Contains(err.Error(), "does not support SAML") {
+	if err == nil || !strings.Contains(err.Error(), "requires a PSK") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestIPsecSAMLPortDefaults(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		transport string
+		tcpPort   uint16
+		samlPort  uint16
+		want      uint16
+	}{
+		{name: "udp", transport: "udp", want: 1001},
+		{name: "tcp", transport: "tcp", want: 4500},
+		{name: "custom tcp", transport: "tcp", tcpPort: 20443, want: 20443},
+		{name: "separate saml", transport: "tcp", tcpPort: 4500, samlPort: 1001, want: 1001},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := ipsecSAMLPort(test.transport, test.tcpPort, test.samlPort); got != test.want {
+				t.Fatalf("ipsecSAMLPort() = %d, want %d", got, test.want)
+			}
+		})
 	}
 }
 

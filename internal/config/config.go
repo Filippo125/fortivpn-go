@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Filippo125/fortivpn-go/internal/ipsecproposal"
 	"gopkg.in/yaml.v3"
 )
 
@@ -20,22 +21,25 @@ const maxConfigSize = 1 << 20
 // Config is the effective configuration after resolving global, group and
 // instance settings. Command-line flags may override these values afterwards.
 type Config struct {
-	Gateway   string
-	Port      int
-	Realm     string
-	Username  string
-	Password  string
-	PSK       string
-	SAML      bool
-	IPMode    string
-	Browser   string
-	Timeout   time.Duration
-	Insecure  bool
-	Protocol  string
-	RemoteID  string
-	Transport string
-	TCPPort   int
-	Socket    string
+	IKEProposals []string
+	ESPProposals []string
+	Gateway      string
+	Port         int
+	Realm        string
+	Username     string
+	Password     string
+	PSK          string
+	SAML         bool
+	IPMode       string
+	Browser      string
+	Timeout      time.Duration
+	Insecure     bool
+	Protocol     string
+	RemoteID     string
+	Transport    string
+	TCPPort      int
+	SAMLPort     int
+	Socket       string
 }
 
 // File is the structured representation used by JSON and YAML files.
@@ -46,18 +50,21 @@ type File struct {
 }
 
 type Globals struct {
-	Insecure  *bool     `json:"insecure,omitempty" yaml:"insecure,omitempty"`
-	IPMode    *string   `json:"ip_mode,omitempty" yaml:"ip_mode,omitempty"`
-	Timeout   *Duration `json:"timeout,omitempty" yaml:"timeout,omitempty"`
-	Browser   *string   `json:"browser,omitempty" yaml:"browser,omitempty"`
-	Username  *string   `json:"username,omitempty" yaml:"username,omitempty"`
-	Password  *string   `json:"password,omitempty" yaml:"password,omitempty"`
-	PSK       *string   `json:"psk,omitempty" yaml:"psk,omitempty"`
-	Protocol  *string   `json:"protocol,omitempty" yaml:"protocol,omitempty"`
-	RemoteID  *string   `json:"remote_id,omitempty" yaml:"remote_id,omitempty"`
-	Transport *string   `json:"transport,omitempty" yaml:"transport,omitempty"`
-	TCPPort   *int      `json:"tcp_port,omitempty" yaml:"tcp_port,omitempty"`
-	Socket    *string   `json:"socket,omitempty" yaml:"socket,omitempty"`
+	IKEProposals []string  `json:"ike_proposals,omitempty" yaml:"ike_proposals,omitempty"`
+	ESPProposals []string  `json:"esp_proposals,omitempty" yaml:"esp_proposals,omitempty"`
+	Insecure     *bool     `json:"insecure,omitempty" yaml:"insecure,omitempty"`
+	IPMode       *string   `json:"ip_mode,omitempty" yaml:"ip_mode,omitempty"`
+	Timeout      *Duration `json:"timeout,omitempty" yaml:"timeout,omitempty"`
+	Browser      *string   `json:"browser,omitempty" yaml:"browser,omitempty"`
+	Username     *string   `json:"username,omitempty" yaml:"username,omitempty"`
+	Password     *string   `json:"password,omitempty" yaml:"password,omitempty"`
+	PSK          *string   `json:"psk,omitempty" yaml:"psk,omitempty"`
+	Protocol     *string   `json:"protocol,omitempty" yaml:"protocol,omitempty"`
+	RemoteID     *string   `json:"remote_id,omitempty" yaml:"remote_id,omitempty"`
+	Transport    *string   `json:"transport,omitempty" yaml:"transport,omitempty"`
+	TCPPort      *int      `json:"tcp_port,omitempty" yaml:"tcp_port,omitempty"`
+	SAMLPort     *int      `json:"saml_port,omitempty" yaml:"saml_port,omitempty"`
+	Socket       *string   `json:"socket,omitempty" yaml:"socket,omitempty"`
 }
 
 type Group struct {
@@ -450,6 +457,12 @@ func containsSecret(values Globals) bool {
 }
 
 func applyGlobals(cfg *Config, values Globals) {
+	if values.IKEProposals != nil {
+		cfg.IKEProposals = append([]string{}, values.IKEProposals...)
+	}
+	if values.ESPProposals != nil {
+		cfg.ESPProposals = append([]string{}, values.ESPProposals...)
+	}
 	applyBool(&cfg.Insecure, values.Insecure)
 	if values.IPMode != nil {
 		cfg.IPMode = *values.IPMode
@@ -481,6 +494,9 @@ func applyGlobals(cfg *Config, values Globals) {
 	if values.TCPPort != nil {
 		cfg.TCPPort = *values.TCPPort
 	}
+	if values.SAMLPort != nil {
+		cfg.SAMLPort = *values.SAMLPort
+	}
 	if values.Socket != nil {
 		cfg.Socket = *values.Socket
 	}
@@ -502,6 +518,14 @@ func validateIPMode(value string) error {
 }
 
 func validateConnectionSettings(scope string, values Globals) error {
+	for name, proposals := range map[string][]string{"ike_proposals": values.IKEProposals, "esp_proposals": values.ESPProposals} {
+		if proposals != nil && len(proposals) == 0 {
+			return fmt.Errorf("%s: %s must contain at least one proposal", scope, name)
+		}
+		if err := ipsecproposal.Validate(proposals); err != nil {
+			return fmt.Errorf("%s: %s: %w", scope, name, err)
+		}
+	}
 	if values.Protocol != nil {
 		protocol := strings.ToLower(strings.TrimSpace(*values.Protocol))
 		if protocol != "" && protocol != "sslvpn" && protocol != "ipsec" {
@@ -516,6 +540,9 @@ func validateConnectionSettings(scope string, values Globals) error {
 	}
 	if values.TCPPort != nil && (*values.TCPPort < 1 || *values.TCPPort > 65535) {
 		return fmt.Errorf("%s: tcp_port must be between 1 and 65535", scope)
+	}
+	if values.SAMLPort != nil && (*values.SAMLPort < 1 || *values.SAMLPort > 65535) {
+		return fmt.Errorf("%s: saml_port must be between 1 and 65535", scope)
 	}
 	if values.Socket != nil && *values.Socket != "" && !filepath.IsAbs(*values.Socket) {
 		return fmt.Errorf("%s: socket must be an absolute path", scope)

@@ -69,6 +69,7 @@ globals:
   protocol: ipsec
   transport: tcp
   tcp_port: 4500
+  saml_port: 20443
 instances:
   - name: office
     gateway: vpn.example.test
@@ -79,7 +80,7 @@ instances:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Protocol != "ipsec" || cfg.RemoteID != "gateway.example.test" || cfg.Transport != "tcp" || cfg.TCPPort != 4500 || cfg.Socket != "/private/runtime/charon.vici" {
+	if cfg.Protocol != "ipsec" || cfg.RemoteID != "gateway.example.test" || cfg.Transport != "tcp" || cfg.TCPPort != 4500 || cfg.SAMLPort != 20443 || cfg.Socket != "/private/runtime/charon.vici" {
 		t.Fatalf("IPsec settings = %#v", cfg)
 	}
 }
@@ -332,4 +333,37 @@ func writeStructuredConfig(t *testing.T, name, body string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestProposalInheritance(t *testing.T) {
+	for _, format := range []string{"yaml", "json"} {
+		data := `globals:
+  ike_proposals: [aes256-sha256-modp2048]
+  esp_proposals: [aes256-sha256]
+groups:
+  work:
+    ike_proposals: [aes256gcm16-prfsha256-modp2048]
+instances:
+  - name: office
+    group: work
+    gateway: vpn.example.test
+    esp_proposals: [aes256gcm16-modp2048]
+`
+		if format == "json" {
+			data = `{"globals":{"ike_proposals":["aes256-sha256-modp2048"],"esp_proposals":["aes256-sha256"]},"groups":{"work":{"ike_proposals":["aes256gcm16-prfsha256-modp2048"]}},"instances":[{"name":"office","group":"work","gateway":"vpn.example.test","esp_proposals":["aes256gcm16-modp2048"]}]}`
+		}
+		cfg, err := Load(writeStructuredConfig(t, "config."+format, data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(cfg.IKEProposals) != 1 || cfg.IKEProposals[0] != "aes256gcm16-prfsha256-modp2048" || len(cfg.ESPProposals) != 1 || cfg.ESPProposals[0] != "aes256gcm16-modp2048" {
+			t.Fatalf("incorrect inheritance: %#v", cfg)
+		}
+	}
+	for _, value := range []string{`[]`, `[""]`, `["aes256,sha256"]`, `["aes256 sha256"]`} {
+		data := "instances:\n  - name: office\n    gateway: vpn.example.test\n    ike_proposals: " + value + "\n"
+		if _, err := Load(writeStructuredConfig(t, "invalid.yaml", data)); err == nil {
+			t.Fatalf("accepted %s", value)
+		}
+	}
 }

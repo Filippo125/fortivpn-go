@@ -37,8 +37,12 @@ un daemon `charon` dedicato tramite socket Unix. Non implementa IKE o ESP.
 - Il profilo richiede gateway IPv4, identità remota esplicita, EAP-MSCHAPv2,
   NAT-T e traffic selector restituiti dal gateway. TCP richiede
   `--transport tcp` e il runtime userspace dedicato; nessun fallback SSL-VPN.
-- SAML/MFA, certificati, IPv6 come trasporto esterno e riconnessione
-  automatica non sono implementati da questo backend.
+- Il flusso SAML IPsec con browser esterno esegue il bootstrap FortiGate con
+  `UID` e porta di callback. Il callback restituisce il nome utente e il token
+  temporaneo, usati rispettivamente come identità e segreto EAP-MSCHAPv2. Non
+  è ancora validato end-to-end nel laboratorio; MFA dipende dal flusso dell'IdP.
+  Certificati, IPv6 come trasporto esterno e riconnessione automatica non sono
+  implementati.
 
 strongSwan è distribuito sotto GPL-2.0-or-later; govici usa MIT. Il laboratorio
 installa strongSwan dai pacchetti Alpine e comunica con il processo separato.
@@ -69,6 +73,35 @@ instances:
     transport: udp
 ```
 
+Profilo SAML su IPsec TCP con porta condivisa (FortiOS 7.6.1 o successivo):
+
+```yaml
+instances:
+  - name: ipsec-saml
+    gateway: vpn.example.test
+    protocol: ipsec
+    remote_id: vpn.example.test
+    psk: PSK_DI_LABORATORIO
+    saml: true
+    username: alice@example.test  # facoltativo, suggerisce l'account nel browser
+    browser: default
+    transport: tcp
+    tcp_port: 20443
+```
+
+Per una porta SAML separata aggiungere `saml_port: 1001`. Il client invia un
+`POST` a `https://gateway:porta/saml_login?` indicando `UID` e
+`REDIRECT_PORT`, quindi apre nel browser l'URL SAML restituito dal FortiGate.
+Al termine FortiGate richiama
+`http://127.0.0.1:8020/?username=...&tokenid=...`. Il timeout predefinito
+diventa cinque minuti quando SAML è attivo.
+
+La modalità usa esclusivamente il browser esterno e richiede FortiOS 7.6.1 o
+successivo. La condivisione della porta dipende dalla versione e dalla
+configurazione FortiOS; il certificato HTTPS deve essere valido per il nome
+configurato in `gateway`. Per la sola diagnostica con certificati di laboratorio
+non attendibili è disponibile `--saml-insecure`; non usarlo in produzione.
+
 ```sh
 fortivpn connect ipsec-lab --config /percorso/privato/fortivpn.yaml
 ```
@@ -80,8 +113,7 @@ limita il setup (default 30s). `--duration 30s` disconnette automaticamente
 La PSK e la password lette dalla configurazione non compaiono negli argomenti
 del processo. Il precedente file JSON è ancora accettato tramite
 `--credentials` per compatibilità. Le opzioni SSL-VPN `--realm`, `--port` e
-`--insecure` non si applicano a questo comando; una configurazione che risolve
-`saml: true` viene rifiutata esplicitamente. Il client propone selector ampi e
+`--insecure` non si applicano a questo comando. Il client propone selector ampi e
 ricava le rotte dai `remote-ts` delle CHILD_SA installate, fino a un massimo di
 32. Un selector `/0` è accettato come full tunnel. Le rotte non-default che
 contengono il gateway e, con TCP, quelle che contengono il relay loopback
@@ -137,3 +169,38 @@ a un test attraverso l'intera lifetime: i soak test restano da eseguire.
 - [Configurazione swanctl](https://docs.strongswan.org/docs/latest/swanctl/swanctlConf.html).
 - [Protocollo VICI 5.9.14](https://github.com/strongswan/strongswan/blob/5.9.14/src/libcharon/plugins/vici/README.md).
 - [Libreria Go ufficiale govici](https://github.com/strongswan/govici).
+- [SAML per client IPsec IKEv2 su FortiGate](https://docs.fortinet.com/document/fortigate/7.6.5/administration-guide/951346/saml-based-authentication-for-forticlient-remote-access-dialup-ipsec-vpn-clients).
+
+### Proposte crittografiche IPsec
+
+`ike_proposals` ed `esp_proposals` sono liste ordinate di proposte in sintassi
+strongSwan, disponibili in `globals`, gruppi e istanze. Ogni livello sostituisce
+l'intera lista ereditata. Le liste esplicite devono contenere almeno una proposta.
+Se omesse, entrambe usano `aes256-sha256-modp2048`, mantenendo il comportamento
+precedente. Le liste personalizzate vengono inviate senza aggiungere altre suite.
+
+```yaml
+instances:
+  - name: office
+    gateway: vpn.example.com
+    protocol: ipsec
+    remote_id: vpn.example.com
+    ike_proposals:
+      - aes256-sha256-prfsha256-modp2048
+    esp_proposals:
+      - aes256-sha256-modp2048
+```
+
+Completare il profilo con PSK e autenticazione. IKE specifica cifratura,
+integrità, PRF e gruppo DH; ESP specifica cifratura, integrità e gruppo PFS.
+Per AEAD, come AES-GCM, non aggiungere un algoritmo di integrità separato;
+per esempio `aes256gcm16-prfsha256-modp2048` per IKE e
+`aes256gcm16-modp2048` per ESP. Il gruppo ESP controlla lo scambio DH separato
+nei rekey; la prima CHILD_SA usa le chiavi derivate da IKE.
+
+Le opzioni CLI `--ike-proposals` e `--esp-proposals` accettano proposte separate
+da virgole, sia in `ipsec connect`/`connect` sia in `config add-instance`.
+La validazione locale controlla la sintassi; strongSwan verifica nomi,
+combinazioni e disponibilità degli algoritmi nei plugin. Le suite devono essere
+compatibili con il gateway; le alternative richiedono collaudo di interoperabilità.
+Vedi la [sintassi strongSwan](https://docs.strongswan.org/docs/latest/swanctl/swanctlConf.html).

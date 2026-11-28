@@ -30,6 +30,9 @@ func TestConfigAddInstanceWritesAllExplicitOptions(t *testing.T) {
 		"--remote-id", "gateway.example.test",
 		"--transport", "tcp",
 		"--tcp-port", "4500",
+		"--saml-port", "20443",
+		"--ike-proposals", "aes256-sha256-prfsha256-modp2048,aes128-sha256-modp2048",
+		"--esp-proposals", "aes256-sha256-modp2048",
 		"--socket", "/private/runtime/charon.vici",
 		"--saml=false",
 		"--ip-mode", "dual",
@@ -47,7 +50,10 @@ func TestConfigAddInstanceWritesAllExplicitOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Gateway != "vpn.example.test" || cfg.Protocol != "ipsec" || cfg.Port != 8443 || cfg.Realm != "employees" || cfg.Username != "alice" || cfg.PSK != "shared-key" || cfg.RemoteID != "gateway.example.test" || cfg.Transport != "tcp" || cfg.TCPPort != 4500 || cfg.Socket != "/private/runtime/charon.vici" || cfg.SAML || cfg.IPMode != "dual" || cfg.Browser != "default" || !cfg.Insecure {
+	if len(cfg.IKEProposals) != 2 || cfg.IKEProposals[0] != "aes256-sha256-prfsha256-modp2048" || len(cfg.ESPProposals) != 1 || cfg.ESPProposals[0] != "aes256-sha256-modp2048" {
+		t.Fatalf("proposals not persisted: %#v", cfg)
+	}
+	if cfg.Gateway != "vpn.example.test" || cfg.Protocol != "ipsec" || cfg.Port != 8443 || cfg.Realm != "employees" || cfg.Username != "alice" || cfg.PSK != "shared-key" || cfg.RemoteID != "gateway.example.test" || cfg.Transport != "tcp" || cfg.TCPPort != 4500 || cfg.SAMLPort != 20443 || cfg.Socket != "/private/runtime/charon.vici" || cfg.SAML || cfg.IPMode != "dual" || cfg.Browser != "default" || !cfg.Insecure {
 		t.Fatalf("config = %#v", cfg)
 	}
 }

@@ -386,3 +386,36 @@ func TestTCPRejectsKernelESPBeforeLoadingCredentials(t *testing.T) {
 		t.Fatal("incorrect default TCP port")
 	}
 }
+
+func TestConfiguredProposalsReachVICI(t *testing.T) {
+	for _, custom := range []bool{false, true} {
+		o := options()
+		if custom {
+			o.IKEProposals = []string{"aes256gcm16-prfsha256-modp2048", "aes256-sha256-modp2048"}
+			o.ESPProposals = []string{"aes256gcm16-modp2048"}
+		}
+		b, err := New(o)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := b.config("test")["test"].(map[string]any)
+		ike, esp := o.IKEProposals, o.ESPProposals
+		if !custom {
+			ike = []string{"aes256-sha256-modp2048"}
+			esp = ike
+		}
+		if !reflect.DeepEqual(cfg["proposals"], ike) {
+			t.Fatalf("IKE proposals = %v", cfg["proposals"])
+		}
+		for _, child := range cfg["children"].(map[string]any) {
+			if !reflect.DeepEqual(child.(map[string]any)["esp_proposals"], esp) {
+				t.Fatal("ESP proposals lost")
+			}
+		}
+	}
+	o := options()
+	o.IKEProposals = []string{"aes256,,sha256"}
+	if _, err := New(o); err == nil {
+		t.Fatal("accepted malformed proposal")
+	}
+}

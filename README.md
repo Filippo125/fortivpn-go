@@ -93,7 +93,8 @@ fortivpn connect company/lab
 ```
 
 `globals` supports `insecure`, `ip_mode`, `timeout`, `browser`, `username`,
-`password`, `protocol`, `remote_id`, `transport`, `tcp_port`, `socket`, and the
+`password`, `protocol`, `remote_id`, `transport`, `tcp_port`, `saml_port`,
+`socket`, and the
 IPsec-only `psk`. Each entry in the `groups` dictionary supports the same
 values plus `saml`. An instance supports all of those values plus `name`,
 `group`, `gateway`, `port`, and `realm`. Field names and unknown values are
@@ -184,13 +185,14 @@ go run ./cmd/fortivpn debug sslvpn inspect vpn.example.com \
   --saml --username alice@company.example --realm employees --timeout 10m
 ```
 
-To suggest a default SSL-VPN account, set `username` in the profile or group.
-Use `--username` to override it for one connection. The client reads the
-gateway's SAML redirect and opens the identity provider's sign-in URL with
-`login_hint`. If the gateway requires a browser session cookie or an
-interactive page first, the browser starts at the gateway and preselection
-depends on the gateway forwarding the hint. The provider controls whether
-it shows the account picker.
+To suggest a default account for SSL-VPN or IPsec SAML, set `username` in the
+profile or group. Use `--username` to override it for one connection.
+For SSL-VPN, the client reads the gateway's SAML redirect and opens the identity
+provider's sign-in URL with `login_hint`. If the gateway requires a browser
+session cookie or an interactive page first, the browser starts at the gateway
+and preselection depends on the gateway forwarding the hint. For IPsec, the
+client adds the hint to the browser URL returned by FortiGate. The provider
+controls whether it shows the account picker.
 
 On macOS, SAML opens Google Chrome by default. Select another browser with:
 
@@ -307,20 +309,28 @@ General Public License v3.0. See [LICENSE](LICENSE).
 controllato tramite VICI. Il prototipo Linux supporta il profilo di laboratorio
 IKEv2 PSK + EAP-MSCHAPv2 su UDP/NAT-T con split routing IPv4/IPv6.
 Il trasporto TCP sperimentale e il tunnel nativo macOS sono stati collaudati;
-SAML/MFA non è supportato dal backend IPsec.
+il flusso SAML IPsec con browser esterno è implementato ma non è ancora stato
+validato end-to-end contro il gateway di laboratorio e richiede FortiOS 7.6.1
+o successivo.
 
 Le credenziali possono essere lette dalla stessa configurazione usata dalla
 SSL-VPN. La configurazione selezionata fornisce `gateway`, `username`,
-`password`, `psk`, `ip_mode` e `timeout`. Le rotte sono ricavate dai traffic
-selector negoziati con il gateway; un selector `/0` abilita il full tunnel:
+`password`, `psk`, `ip_mode` e `timeout`. Per SAML, impostare `saml: true`,
+configurare la PSK e omettere la password. Il campo facoltativo `username`
+suggerisce l’account al browser. Con trasporto TCP, `saml_port`
+usa per default `tcp_port`; specificarlo quando FortiGate usa una porta SAML
+separata. Il bootstrap HTTPS verifica il certificato del FortiGate; per una
+diagnostica controllata con certificato di laboratorio è disponibile
+`--saml-insecure`. Le rotte sono ricavate dai traffic selector negoziati con il gateway;
+un selector `/0` abilita il full tunnel:
 
 ```sh
 fortivpn connect company/lab
 ```
 
 Il comando avanzato `fortivpn ipsec connect` e il vecchio `--credentials FILE`
-restano disponibili per compatibilità. SAML non è ancora supportato dal backend
-IPsec: l'istanza selezionata deve risolvere `saml: false`.
+restano disponibili per compatibilità. Il file legacy `--credentials` non può
+essere combinato con SAML.
 
 Vedi [backend e istruzioni di test](docs/ipsec-backend.md) e
 [configurazione del laboratorio](docs/ipsec-lab-reference.md). Il backend
@@ -328,3 +338,37 @@ IPsec resta separato da quello SSL-VPN.
 
 Il trasporto IPsec TCP sperimentale e la build macOS nativa sono descritti nella
 [reference macOS/TCP](docs/ipsec-macos-tcp.md).
+
+### Proposte crittografiche IPsec
+
+`ike_proposals` ed `esp_proposals` sono liste ordinate di proposte in sintassi
+strongSwan, disponibili in `globals`, gruppi e istanze. Ogni livello sostituisce
+l'intera lista ereditata. Le liste esplicite devono contenere almeno una proposta.
+Se omesse, entrambe usano `aes256-sha256-modp2048`, mantenendo il comportamento
+precedente. Le liste personalizzate vengono inviate senza aggiungere altre suite.
+
+```yaml
+instances:
+  - name: office
+    gateway: vpn.example.com
+    protocol: ipsec
+    remote_id: vpn.example.com
+    ike_proposals:
+      - aes256-sha256-prfsha256-modp2048
+    esp_proposals:
+      - aes256-sha256-modp2048
+```
+
+Completare il profilo con PSK e autenticazione. IKE specifica cifratura,
+integrità, PRF e gruppo DH; ESP specifica cifratura, integrità e gruppo PFS.
+Per AEAD, come AES-GCM, non aggiungere un algoritmo di integrità separato;
+per esempio `aes256gcm16-prfsha256-modp2048` per IKE e
+`aes256gcm16-modp2048` per ESP. Il gruppo ESP controlla lo scambio DH separato
+nei rekey; la prima CHILD_SA usa le chiavi derivate da IKE.
+
+Le opzioni CLI `--ike-proposals` e `--esp-proposals` accettano proposte separate
+da virgole, sia in `ipsec connect`/`connect` sia in `config add-instance`.
+La validazione locale controlla la sintassi; strongSwan verifica nomi,
+combinazioni e disponibilità degli algoritmi nei plugin. Le suite devono essere
+compatibili con il gateway; le alternative richiedono collaudo di interoperabilità.
+Vedi la [sintassi strongSwan](https://docs.strongswan.org/docs/latest/swanctl/swanctlConf.html).

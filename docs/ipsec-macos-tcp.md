@@ -162,7 +162,9 @@ La SSL-VPN continua a occupare TCP/443. Non è stato modificato il suo endpoint.
 
 Restano aperti: collaudo macOS Intel, prestazioni, soak test, sleep/wake,
 packaging e gestione del servizio privilegiato. DNS,
-SAML/MFA, autenticazione a certificati e TCP con TLS non sono implementati.
+autenticazione a certificati e TCP con TLS non sono implementati. Il flusso
+SAML/MFA con browser esterno è disponibile in forma sperimentale, ma deve ancora
+essere collaudato end-to-end sul gateway.
 
 ## Fonti
 
