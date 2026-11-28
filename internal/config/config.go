@@ -4,6 +4,7 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -131,6 +132,34 @@ func Load(path string, instance ...string) (Config, error) {
 	return resolve(path, info, file, selected)
 }
 
+// LoadForGateway selects an instance by its gateway. An unmatched gateway uses
+// only global defaults, so settings from another VPN are never inherited.
+func LoadForGateway(path, gateway string) (Config, error) {
+	file, info, err := loadFile(path)
+	if err != nil {
+		return Config{}, err
+	}
+	if err := validateFile(path, info, file); err != nil {
+		return Config{}, err
+	}
+	selected := ""
+	for _, current := range file.Instances {
+		if !strings.EqualFold(current.Gateway, gateway) {
+			continue
+		}
+		if selected != "" {
+			return Config{}, fmt.Errorf("config %q contains multiple instances for gateway %q; select one with --instance", path, gateway)
+		}
+		selected = selector(current.Group, current.Name)
+	}
+	if selected != "" {
+		return resolve(path, info, file, selected)
+	}
+	var cfg Config
+	applyGlobals(&cfg, file.Globals)
+	return cfg, nil
+}
+
 // InstanceSelectors returns the canonical selectors available in path. It is
 // used by shell completion and deliberately returns no configuration values.
 func InstanceSelectors(path string) ([]string, error) {
@@ -153,10 +182,19 @@ func InstanceSelectors(path string) ([]string, error) {
 // remains in its original JSON or YAML format.
 func AddInstance(path string, instance Instance) error {
 	file, info, err := loadFile(path)
-	if err != nil {
+	creating := errors.Is(err, os.ErrNotExist)
+	if err != nil && !creating {
 		return err
 	}
-	if hasSecrets(file) && info.Mode().Perm()&0o077 != 0 {
+	if instance.Group != "" {
+		if file.Groups == nil {
+			file.Groups = make(map[string]Group)
+		}
+		if _, exists := file.Groups[instance.Group]; !exists {
+			file.Groups[instance.Group] = Group{}
+		}
+	}
+	if !creating && hasSecrets(file) && info.Mode().Perm()&0o077 != 0 {
 		return passwordPermissionsError(path)
 	}
 	file.Instances = append(file.Instances, instance)
@@ -170,11 +208,25 @@ func AddInstance(path string, instance Instance) error {
 		data, err = json.MarshalIndent(file, "", "  ")
 	case ".yaml", ".yml":
 		data, err = yaml.Marshal(file)
+	default:
+		return fmt.Errorf("unsupported config format %q: use .json, .yaml, or .yml", filepath.Ext(path))
 	}
 	if err != nil {
 		return fmt.Errorf("encode config %q: %w", path, err)
 	}
 	data = append(bytes.TrimRight(data, "\n"), '\n')
+	if creating {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return fmt.Errorf("create config directory: %w", err)
+		}
+		created, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return fmt.Errorf("create config %q: %w", path, err)
+		}
+		_, writeErr := created.Write(data)
+		closeErr := created.Close()
+		return errors.Join(writeErr, closeErr)
+	}
 	mode := info.Mode().Perm()
 	if hasSecrets(file) {
 		mode = 0o600

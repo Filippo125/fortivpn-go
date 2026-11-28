@@ -31,12 +31,12 @@ const usage = `Usage:
   fortivpn debug sslvpn inspect [gateway] [options]
   fortivpn debug sslvpn probe [gateway] [options]
   fortivpn debug tun create [options]
-  fortivpn config add-instance --config FILE --instance <group/instance> [options]
+  fortivpn config add-instance [--config FILE] --instance <group/instance> [options]
   fortivpn completion <bash|zsh|fish>
 
 Options:
 
-  --config <path>       JSON or YAML configuration file
+  --config <path>       JSON or YAML file (default ~/.config/fortivpn/config.yaml)
   --instance <selector> Instance in group/instance form
   --port <port>          Gateway HTTPS port (default 443)
   --realm <realm>        FortiGate authentication realm
@@ -482,14 +482,22 @@ func loadConfig(args []string) (appconfig.Config, string, error) {
 	if err != nil {
 		return appconfig.Config{}, "", err
 	}
-	if path == "" {
-		return appconfig.Config{}, "", nil
+	explicit, _ := optionValue(args, "config")
+	if explicit == "" && os.Getenv("FORTIVPN_CONFIG") == "" {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return appconfig.Config{}, "", nil
+		}
 	}
 	instance, err := optionValue(args, "instance")
 	if err != nil {
 		return appconfig.Config{}, "", err
 	}
-	cfg, err := appconfig.Load(path, instance)
+	var cfg appconfig.Config
+	if instance == "" && len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		cfg, err = appconfig.LoadForGateway(path, args[0])
+	} else {
+		cfg, err = appconfig.Load(path, instance)
+	}
 	if err != nil {
 		return appconfig.Config{}, "", err
 	}
@@ -499,7 +507,11 @@ func loadConfig(args []string) (appconfig.Config, string, error) {
 // configPath reads --config before flag parsing so that the file can provide
 // defaults to all the remaining command-line flags.
 func configPath(args []string) (string, error) {
-	return optionValue(args, "config")
+	path, err := optionValue(args, "config")
+	if err != nil || path != "" {
+		return path, err
+	}
+	return defaultConfigPath()
 }
 
 // optionValue reads a named option before flag parsing so configuration can

@@ -11,7 +11,7 @@ import (
 )
 
 const addInstanceUsage = `Usage:
-  fortivpn config add-instance --config FILE --instance <group/instance> [options]
+  fortivpn config add-instance [--config FILE] --instance <group/instance> [options]
 
 Instance options:
   --gateway <host>       FortiGate hostname or address
@@ -78,8 +78,15 @@ func runAddInstance(args []string, out io.Writer) error {
 	if fs.NArg() != 0 {
 		return fmt.Errorf("config add-instance does not accept positional arguments\n%s", addInstanceUsage)
 	}
-	if *path == "" || *selector == "" {
-		return errors.New("config add-instance requires --config and --instance")
+	if *selector == "" {
+		return errors.New("config add-instance requires --instance")
+	}
+	if *path == "" {
+		resolved, err := defaultConfigPath()
+		if err != nil {
+			return err
+		}
+		*path = resolved
 	}
 	group, name, err := appconfig.ParseInstanceSelector(*selector)
 	if err != nil {

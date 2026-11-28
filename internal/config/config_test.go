@@ -265,7 +265,7 @@ instances: []
 	}
 }
 
-func TestAddInstanceRejectsDuplicateAndUnknownGroup(t *testing.T) {
+func TestAddInstanceRejectsDuplicateAndCreatesMissingGroup(t *testing.T) {
 	path := writeStructuredConfig(t, "fortivpn.json", `{
   "groups": {"company": {}},
   "instances": [{"name": "production", "group": "company", "gateway": "old.example.test"}]
@@ -275,8 +275,15 @@ func TestAddInstanceRejectsDuplicateAndUnknownGroup(t *testing.T) {
 		t.Fatalf("duplicate error = %v", err)
 	}
 	unknown := Instance{Name: "test", Group: "missing", Gateway: "test.example.test"}
-	if err := AddInstance(path, unknown); err == nil || !strings.Contains(err.Error(), "unknown group") {
-		t.Fatalf("unknown group error = %v", err)
+	if err := AddInstance(path, unknown); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path, "missing/test")
+	if err != nil || cfg.Gateway != "test.example.test" {
+		t.Fatalf("new group instance = %#v, %v", cfg, err)
+	}
+	if _, err := Load(path, "company/production"); err != nil {
+		t.Fatalf("existing group was not preserved: %v", err)
 	}
 }
 
@@ -365,5 +372,32 @@ instances:
 		if _, err := Load(writeStructuredConfig(t, "invalid.yaml", data)); err == nil {
 			t.Fatalf("accepted %s", value)
 		}
+	}
+}
+
+func TestLoadForGateway(t *testing.T) {
+	path := writeStructuredConfig(t, "config.yaml", `
+globals:
+  browser: default
+instances:
+  - name: roma
+    gateway: roma.example.test
+    saml: true
+  - name: milano
+    gateway: milano.example.test
+    username: milano-user
+  - name: duplicate
+    gateway: milano.example.test
+`)
+	cfg, err := LoadForGateway(path, "roma.example.test")
+	if err != nil || !cfg.SAML || cfg.Gateway != "roma.example.test" {
+		t.Fatalf("matching gateway: %#v, %v", cfg, err)
+	}
+	cfg, err = LoadForGateway(path, "other.example.test")
+	if err != nil || cfg.Username != "" || cfg.SAML || cfg.Browser != "default" {
+		t.Fatalf("unmatched gateway: %#v, %v", cfg, err)
+	}
+	if _, err := LoadForGateway(path, "milano.example.test"); err == nil || !strings.Contains(err.Error(), "--instance") {
+		t.Fatalf("ambiguous gateway: %v", err)
 	}
 }

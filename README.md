@@ -40,6 +40,13 @@ existing tag.
 
 ## Configuration file
 
+All configuration-aware commands look for `~/.config/fortivpn/config.yaml`
+when `--config` is omitted. `FORTIVPN_CONFIG` overrides this default;
+`--config` takes precedence over both. A missing default file is ignored by
+commands that can use CLI settings alone; explicitly selected files must exist.
+`config add-instance` creates the file and parent directories if missing, with
+permissions `0600` and `0700` respectively.
+
 Use a YAML or JSON file with `--config`. Settings are resolved in this order:
 global values, group values, instance values, and finally command-line options.
 Select an instance with `--instance group/instance`. If the file contains
@@ -123,7 +130,8 @@ fortivpn config add-instance \
   --ip-mode dual
 ```
 
-The group must already exist. The command rejects duplicate selectors and
+The selected group is created automatically when adding an instance if it
+does not exist, including in existing files. The command rejects duplicate selectors and
 invalid values, then replaces the JSON or YAML file atomically. It preserves
 the file permissions; when `--password` is used it restricts them to `0600`.
 All instance fields shown in the configuration example have corresponding

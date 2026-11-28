@@ -40,12 +40,6 @@ func runConnect(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if path == "" {
-		path, err = defaultConfigPath()
-		if err != nil {
-			return err
-		}
-	}
 	cfg, err := appconfig.Load(path, selector)
 	if err != nil {
 		return err
