@@ -12,6 +12,20 @@ can create a native TUN interface to forward the allocated IPv4 and/or IPv6 traf
   available (both are normally present on a standard installation).
 - Administrator privileges for commands that create a TUN interface or install routes.
 
+## Install or update
+
+On macOS with Apple Silicon or Linux on x86_64 or ARM64, run the installer
+to download the latest stable release and verify its SHA-256 checksum.
+
+```sh
+curl -fsSLo install-fortivpn.sh https://raw.githubusercontent.com/Filippo125/fortivpn-go/main/scripts/install.sh && bash install-fortivpn.sh
+```
+
+From a repository checkout, run `./scripts/install.sh`. The default destination
+is `/usr/local/bin/fortivpn`. For a user-local installation, run
+`INSTALL_DIR="$HOME/.local/bin" bash install-fortivpn.sh` and make sure
+`$HOME/.local/bin` is on your `PATH`. Run the installer again to update.
+
 ## Continuous integration builds
 
 GitHub Actions runs formatting, vet, race-enabled tests, and native tests on
@@ -27,8 +41,8 @@ tunnel creation is currently implemented only for macOS and Linux.
 ## Releases
 
 Pushing a tag whose name starts with `v` runs the release workflow. After the
-tests pass, GitHub publishes a release containing macOS, Linux, and Windows
-binaries for `amd64` and `arm64`, together with SHA-256 checksums. For example:
+tests pass, GitHub publishes macOS ARM64 and Linux amd64 and arm64 binaries
+with SHA-256 checksums.
 
 ```sh
 git tag v0.1.0
