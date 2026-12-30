@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Filippo125/fortivpn-go/internal/ipsec/lifetime"
 	"github.com/Filippo125/fortivpn-go/internal/ipsec/tcptransport"
 	"github.com/Filippo125/fortivpn-go/internal/ipsecproposal"
 	"github.com/Filippo125/fortivpn-go/internal/network"
@@ -29,23 +30,46 @@ func (Secret) String() string   { return "<redacted>" }
 func (Secret) GoString() string { return "<redacted>" }
 
 type Options struct {
+	ConfigureDNS session.ConfigureDNS
 	IKEProposals []string
 	ESPProposals []string
+	IKELifetime  int // seconds, zero retains the legacy IKE rekey schedule
+	ESPLifetime  int // seconds, zero retains the legacy CHILD_SA schedule
 	Transport    string
 	TCPPort      uint16
 	SocketPath   string
 	Gateway      netip.Addr
 	RemoteID     string
 	Username     string
+	SAMLUID      Secret // per-login EAP identity, empty for password authentication
 	Password     Secret
 	PSK          Secret
 	IPMode       network.IPMode
+}
+
+func (o Options) eapIdentity() string {
+	if o.SAMLUID != "" {
+		return string(o.SAMLUID)
+	}
+	return o.Username
 }
 
 // Validate restricts this prototype to the verified profile. The backend
 // proposes broad traffic selectors and uses the selectors negotiated by the
 // gateway as routes, including default selectors for full-tunnel profiles.
 func (o Options) Validate() error {
+	if o.SAMLUID != "" {
+		if _, err := hex.DecodeString(string(o.SAMLUID)); len(o.SAMLUID) != 32 || err != nil {
+			return errors.New("invalid IPsec SAML session UID")
+		}
+	}
+	for name, seconds := range map[string]int{"IKE": o.IKELifetime, "ESP": o.ESPLifetime} {
+		if seconds != 0 {
+			if err := lifetime.Validate(seconds); err != nil {
+				return fmt.Errorf("IPsec %s lifetime %w", name, err)
+			}
+		}
+	}
 	for name, proposals := range map[string][]string{"IKE": o.IKEProposals, "ESP": o.ESPProposals} {
 		if err := ipsecproposal.Validate(proposals); err != nil {
 			return fmt.Errorf("IPsec %s proposals: %w", name, err)
@@ -98,6 +122,9 @@ func (c socketControl) call(ctx context.Context, cmd string, args map[string]any
 		return nil, err
 	}
 	defer s.Close()
+	if cmd == "initiate" {
+		return nil, initiationResult(s.CallStreaming(ctx, cmd, "control-log", m))
+	}
 	return s.Call(ctx, cmd, m)
 }
 func (c socketControl) list(ctx context.Context, name string) ([]*vici.Message, error) {
@@ -171,7 +198,10 @@ func (b *Backend) Connect(ctx context.Context) (_ session.Session, err error) {
 		}
 	}()
 	// Record attempted writes as well, so uncertain command outcomes are cleaned.
-	for _, key := range []struct{ suffix, kind, owner, data string }{{"-ike", "IKE", b.options.RemoteID, string(b.options.PSK)}, {"-eap", "EAP", b.options.Username, string(b.options.Password)}} {
+	for _, key := range []struct{ suffix, kind, owner, data string }{
+		{"-ike", "IKE", b.options.RemoteID, string(b.options.PSK)},
+		{"-eap", "EAP", b.options.eapIdentity(), string(b.options.Password)},
+	} {
 		id := name + key.suffix
 		s.keys = append(s.keys, id)
 		if _, err = b.control.call(ctx, "load-shared", map[string]any{"id": id, "type": key.kind, "owners": []string{key.owner}, "data": key.data}); err != nil {
@@ -184,7 +214,9 @@ func (b *Backend) Connect(ctx context.Context) (_ session.Session, err error) {
 	}
 	for i := range b.childSelectors() {
 		s.initiated = true
-		if _, err = b.control.call(ctx, "initiate", map[string]any{"ike": name, "child": childName(name, i), "timeout": "30000"}); err != nil {
+		if _, err = b.control.call(ctx, "initiate", map[string]any{
+			"ike": name, "child": childName(name, i), "timeout": "30000", "loglevel": "1",
+		}); err != nil {
 			return nil, fmt.Errorf("negotiate IPsec child %d: %w", i, err)
 		}
 	}
@@ -193,14 +225,33 @@ func (b *Backend) Connect(ctx context.Context) (_ session.Session, err error) {
 	if err != nil {
 		return nil, fmt.Errorf("read negotiated IPsec state: %w", err)
 	}
-	s.info, err = b.info(name, messages)
+	s.info, err = s.readState(messages)
 	if err != nil {
 		return nil, err
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
+	if b.options.ConfigureDNS != nil {
+		s.restoreDNS, err = b.options.ConfigureDNS(s.info.Config)
+		if err != nil {
+			return nil, err
+		}
+		if err = ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	return s, nil
+}
+
+// CheckDaemon verifies VICI before interactive authentication. Connect checks
+// again before loading credentials because the daemon may have changed.
+func CheckDaemon(ctx context.Context, socket, transport string) error {
+	if !filepath.IsAbs(socket) {
+		return errors.New("VICI socket path must be absolute")
+	}
+	b := Backend{options: Options{Transport: transport}, control: socketControl{path: socket}}
+	return b.preflight(ctx)
 }
 
 // preflight keeps the prototype on a dedicated daemon and rejects plugins
@@ -251,9 +302,19 @@ func (b *Backend) childSelectors() []string {
 }
 
 func (b *Backend) config(name string) map[string]any {
+	espRekey, espLife := 3000, 3600
+	if seconds := b.options.ESPLifetime; seconds != 0 {
+		espRekey, espLife = lifetime.Rekey(seconds), seconds
+	}
 	children := map[string]any{}
 	for i, selector := range b.childSelectors() {
-		children[childName(name, i)] = map[string]any{"local_ts": []string{"dynamic"}, "remote_ts": []string{selector}, "esp_proposals": ipsecproposal.Effective(b.options.ESPProposals), "start_action": "none", "dpd_action": "clear", "close_action": "none", "rekey_time": "3000s", "life_time": "3600s"}
+		children[childName(name, i)] = map[string]any{
+			"local_ts": []string{"dynamic"}, "remote_ts": []string{selector},
+			"esp_proposals": ipsecproposal.Effective(b.options.ESPProposals),
+			"start_action":  "none", "dpd_action": "clear", "close_action": "none",
+			"rekey_time": fmt.Sprintf("%ds", espRekey),
+			"life_time":  fmt.Sprintf("%ds", espLife),
+		}
 	}
 	vips := []string{"0.0.0.0"}
 	if b.options.IPMode == network.IPModeDualStack {
@@ -261,8 +322,16 @@ func (b *Backend) config(name string) map[string]any {
 	}
 	cfg := map[string]any{
 		"version": "2", "remote_addrs": []string{b.options.Gateway.String()}, "proposals": ipsecproposal.Effective(b.options.IKEProposals), "vips": vips, "encap": "yes", "mobike": "no", "dpd_delay": "10s", "rekey_time": "14400s", "reauth_time": "0s",
-		"local":  map[string]any{"auth": "eap-mschapv2", "id": b.options.Username, "eap_id": b.options.Username},
+		"local":  map[string]any{"auth": "eap-mschapv2", "id": b.options.Username, "eap_id": b.options.eapIdentity()},
 		"remote": map[string]any{"auth": "psk", "id": b.options.RemoteID}, "children": children,
+	}
+	if seconds := b.options.IKELifetime; seconds != 0 {
+		// Charon adds over_time to the actual IKE rekey time. Jitter
+		// would shorten the requested hard lifetime as well.
+		rekey := lifetime.Rekey(seconds)
+		cfg["rekey_time"] = fmt.Sprintf("%ds", rekey)
+		cfg["over_time"] = fmt.Sprintf("%ds", seconds-rekey)
+		cfg["rand_time"] = "0s"
 	}
 	if b.relay != nil {
 		cfg["remote_addrs"] = []string{"127.0.0.1"}
@@ -279,6 +348,8 @@ type connection struct {
 	keys              []string
 	loaded, initiated bool
 	info              session.Info
+	traffic           trafficTracker
+	restoreDNS        func()
 	once              sync.Once
 	done              chan struct{}
 	closeErr          error
@@ -333,7 +404,7 @@ func (s *connection) Run(ctx context.Context) (err error) {
 			if e != nil {
 				return s.backend.safe(fmt.Errorf("monitor IPsec: %w", e))
 			}
-			if _, e = s.backend.info(s.name, messages); e != nil {
+			if _, e = s.readState(messages); e != nil {
 				failures++
 				if failures >= 3 {
 					return fmt.Errorf("IPsec session lost: %w", e)
@@ -348,6 +419,9 @@ func (s *connection) Close() error {
 	s.once.Do(func() {
 		if s.backend.relay != nil {
 			defer s.backend.relay.Close()
+		}
+		if s.restoreDNS != nil {
+			s.restoreDNS()
 		}
 		close(s.done)
 		// Cleanup has its own deadline, even if setup/Run was canceled. A fresh VICI
@@ -389,7 +463,7 @@ func (b *Backend) safe(err error) error {
 		return nil
 	}
 	text := err.Error()
-	for _, v := range []string{string(b.options.Password), string(b.options.PSK)} {
+	for _, v := range []string{string(b.options.Password), string(b.options.PSK), string(b.options.SAMLUID)} {
 		if v != "" {
 			text = strings.ReplaceAll(text, v, "<redacted>")
 		}

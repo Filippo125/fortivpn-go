@@ -342,6 +342,47 @@ func writeStructuredConfig(t *testing.T, name, body string) string {
 	return path
 }
 
+func TestIPsecLifetimeInheritance(t *testing.T) {
+	for name, body := range map[string]string{
+		"config.yaml": `
+globals:
+  ike_lifetime: 7200
+  esp_lifetime: 3600
+groups:
+  work:
+    ike_lifetime: 86400
+instances:
+  - name: office
+    group: work
+    gateway: vpn.example.test
+    esp_lifetime: 43200`,
+		"config.json": `{
+			"globals":{"ike_lifetime":7200,"esp_lifetime":3600},
+			"groups":{"work":{"ike_lifetime":86400}},
+			"instances":[{"name":"office","group":"work","gateway":"vpn.example.test","esp_lifetime":43200}]
+		}`,
+	} {
+		path := writeStructuredConfig(t, name, body)
+		cfg, err := Load(path, "work/office")
+		if err != nil || cfg.IKELifetime != 86400 || cfg.ESPLifetime != 43200 {
+			t.Fatalf("%s: lifetimes = %d, %d, err = %v", name, cfg.IKELifetime, cfg.ESPLifetime, err)
+		}
+		cfg, err = LoadForGateway(path, "other.example.test")
+		if err != nil || cfg.IKELifetime != 7200 || cfg.ESPLifetime != 3600 {
+			t.Fatalf("%s: globals = %d, %d, err = %v", name, cfg.IKELifetime, cfg.ESPLifetime, err)
+		}
+	}
+}
+
+func TestRejectInvalidIPsecLifetimes(t *testing.T) {
+	for _, setting := range []string{"ike_lifetime: 0", "esp_lifetime: -1", "ike_lifetime: 1", "esp_lifetime: 4294967296", "ike_lifetime: 12.5"} {
+		body := "instances:\n  - name: office\n    " + setting
+		if _, err := Load(writeStructuredConfig(t, "invalid.yaml", body)); err == nil {
+			t.Fatalf("accepted %s", setting)
+		}
+	}
+}
+
 func TestProposalInheritance(t *testing.T) {
 	for _, format := range []string{"yaml", "json"} {
 		data := `globals:
@@ -399,5 +440,34 @@ instances:
 	}
 	if _, err := LoadForGateway(path, "milano.example.test"); err == nil || !strings.Contains(err.Error(), "--instance") {
 		t.Fatalf("ambiguous gateway: %v", err)
+	}
+}
+
+func TestDNSInheritance(t *testing.T) {
+	path := writeStructuredConfig(t, "vpn.yaml", `
+globals:
+  dns: {mode: full, servers: [10.0.0.53]}
+groups:
+  dev:
+    dns: {mode: split, domains: [corp.example]}
+instances:
+  - name: lab
+    group: dev
+    gateway: vpn.example
+    dns:
+      servers: ["2001:db8::53"]
+`)
+	cfg, err := Load(path, "dev/lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DNS.Mode != "split" || len(cfg.DNS.Servers) != 1 || cfg.DNS.Servers[0].String() != "2001:db8::53" || len(cfg.DNS.Domains) != 1 || cfg.DNS.Domains[0] != "corp.example" {
+		t.Fatalf("unexpected DNS %+v", cfg.DNS)
+	}
+	for _, value := range []string{"mode: wrong", "servers: [not-ip]", "servers: [0.0.0.0]", "domains: ['.']", "domains: ['bad..test']", "unknown: true"} {
+		bad := writeStructuredConfig(t, "bad.yaml", "instances:\n  - name: a\n    gateway: vpn.example\n    dns: {"+value+"}\n")
+		if _, err := Load(bad, "a"); err == nil {
+			t.Errorf("accepted %s", value)
+		}
 	}
 }

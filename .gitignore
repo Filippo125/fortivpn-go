@@ -9,3 +9,4 @@
 
 # Private native IPsec runtime, build artifacts and lab credentials.
 /.local/
+/internal/ipsec/embedded/charon

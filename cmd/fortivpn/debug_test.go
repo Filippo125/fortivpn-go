@@ -10,7 +10,7 @@ import (
 func TestSubcommandHelp(t *testing.T) {
 	for _, command := range []string{
 		"debug", "debug sslvpn", "debug sslvpn inspect", "debug sslvpn probe",
-		"debug tun", "debug tun create", "sslvpn", "sslvpn connect",
+		"debug tun", "debug tun create", "sslvpn", "sslvpn connect", "ipsec connect",
 	} {
 		t.Run(command, func(t *testing.T) {
 			var out bytes.Buffer

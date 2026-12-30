@@ -14,6 +14,7 @@ import (
 type routeCleanupDevice struct {
 	tun.Device
 	cleanup        func() error
+	restoreDNS     func()
 	onCleanupError func(error)
 	once           sync.Once
 	closeErr       error
@@ -21,6 +22,9 @@ type routeCleanupDevice struct {
 
 func (d *routeCleanupDevice) Close() error {
 	d.once.Do(func() {
+		if d.restoreDNS != nil {
+			d.restoreDNS()
+		}
 		if d.cleanup != nil {
 			if err := d.cleanup(); err != nil && d.onCleanupError != nil {
 				d.onCleanupError(err)

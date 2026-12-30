@@ -9,11 +9,15 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/Filippo125/fortivpn-go/internal/ipsec/lifetime"
 	"github.com/Filippo125/fortivpn-go/internal/ipsecproposal"
+	"github.com/Filippo125/fortivpn-go/internal/vpndns"
 	"gopkg.in/yaml.v3"
 )
 
@@ -22,8 +26,11 @@ const maxConfigSize = 1 << 20
 // Config is the effective configuration after resolving global, group and
 // instance settings. Command-line flags may override these values afterwards.
 type Config struct {
+	DNS          vpndns.Settings
 	IKEProposals []string
 	ESPProposals []string
+	IKELifetime  int // seconds
+	ESPLifetime  int // seconds
 	Gateway      string
 	Port         int
 	Realm        string
@@ -51,21 +58,24 @@ type File struct {
 }
 
 type Globals struct {
-	IKEProposals []string  `json:"ike_proposals,omitempty" yaml:"ike_proposals,omitempty"`
-	ESPProposals []string  `json:"esp_proposals,omitempty" yaml:"esp_proposals,omitempty"`
-	Insecure     *bool     `json:"insecure,omitempty" yaml:"insecure,omitempty"`
-	IPMode       *string   `json:"ip_mode,omitempty" yaml:"ip_mode,omitempty"`
-	Timeout      *Duration `json:"timeout,omitempty" yaml:"timeout,omitempty"`
-	Browser      *string   `json:"browser,omitempty" yaml:"browser,omitempty"`
-	Username     *string   `json:"username,omitempty" yaml:"username,omitempty"`
-	Password     *string   `json:"password,omitempty" yaml:"password,omitempty"`
-	PSK          *string   `json:"psk,omitempty" yaml:"psk,omitempty"`
-	Protocol     *string   `json:"protocol,omitempty" yaml:"protocol,omitempty"`
-	RemoteID     *string   `json:"remote_id,omitempty" yaml:"remote_id,omitempty"`
-	Transport    *string   `json:"transport,omitempty" yaml:"transport,omitempty"`
-	TCPPort      *int      `json:"tcp_port,omitempty" yaml:"tcp_port,omitempty"`
-	SAMLPort     *int      `json:"saml_port,omitempty" yaml:"saml_port,omitempty"`
-	Socket       *string   `json:"socket,omitempty" yaml:"socket,omitempty"`
+	DNS          *vpndns.Settings `json:"dns,omitempty" yaml:"dns,omitempty"`
+	IKEProposals []string         `json:"ike_proposals,omitempty" yaml:"ike_proposals,omitempty"`
+	ESPProposals []string         `json:"esp_proposals,omitempty" yaml:"esp_proposals,omitempty"`
+	IKELifetime  *Lifetime        `json:"ike_lifetime,omitempty" yaml:"ike_lifetime,omitempty"`
+	ESPLifetime  *Lifetime        `json:"esp_lifetime,omitempty" yaml:"esp_lifetime,omitempty"`
+	Insecure     *bool            `json:"insecure,omitempty" yaml:"insecure,omitempty"`
+	IPMode       *string          `json:"ip_mode,omitempty" yaml:"ip_mode,omitempty"`
+	Timeout      *Duration        `json:"timeout,omitempty" yaml:"timeout,omitempty"`
+	Browser      *string          `json:"browser,omitempty" yaml:"browser,omitempty"`
+	Username     *string          `json:"username,omitempty" yaml:"username,omitempty"`
+	Password     *string          `json:"password,omitempty" yaml:"password,omitempty"`
+	PSK          *string          `json:"psk,omitempty" yaml:"psk,omitempty"`
+	Protocol     *string          `json:"protocol,omitempty" yaml:"protocol,omitempty"`
+	RemoteID     *string          `json:"remote_id,omitempty" yaml:"remote_id,omitempty"`
+	Transport    *string          `json:"transport,omitempty" yaml:"transport,omitempty"`
+	TCPPort      *int             `json:"tcp_port,omitempty" yaml:"tcp_port,omitempty"`
+	SAMLPort     *int             `json:"saml_port,omitempty" yaml:"saml_port,omitempty"`
+	Socket       *string          `json:"socket,omitempty" yaml:"socket,omitempty"`
 }
 
 type Group struct {
@@ -85,6 +95,19 @@ type Instance struct {
 type GroupSettings struct {
 	Globals `json:",inline" yaml:",inline"`
 	SAML    *bool `json:"saml,omitempty" yaml:"saml,omitempty"`
+}
+
+// Lifetime is an IPsec SA lifetime in whole seconds.
+type Lifetime int
+
+// UnmarshalYAML prevents yaml.v3 from silently truncating fractional seconds.
+func (l *Lifetime) UnmarshalYAML(value *yaml.Node) error {
+	seconds, err := strconv.Atoi(value.Value)
+	if err != nil || value.ShortTag() != "!!int" {
+		return errors.New("IPsec lifetime must be an integer number of seconds")
+	}
+	*l = Lifetime(seconds)
+	return nil
 }
 
 // Duration accepts Go duration strings such as "30s" and "5m".
@@ -509,11 +532,28 @@ func containsSecret(values Globals) bool {
 }
 
 func applyGlobals(cfg *Config, values Globals) {
+	if d := values.DNS; d != nil {
+		if d.Mode != "" {
+			cfg.DNS.Mode = d.Mode
+		}
+		if d.Servers != nil {
+			cfg.DNS.Servers = slices.Clone(d.Servers)
+		}
+		if d.Domains != nil {
+			cfg.DNS.Domains = slices.Clone(d.Domains)
+		}
+	}
 	if values.IKEProposals != nil {
 		cfg.IKEProposals = append([]string{}, values.IKEProposals...)
 	}
 	if values.ESPProposals != nil {
 		cfg.ESPProposals = append([]string{}, values.ESPProposals...)
+	}
+	if values.IKELifetime != nil {
+		cfg.IKELifetime = int(*values.IKELifetime)
+	}
+	if values.ESPLifetime != nil {
+		cfg.ESPLifetime = int(*values.ESPLifetime)
 	}
 	applyBool(&cfg.Insecure, values.Insecure)
 	if values.IPMode != nil {
@@ -570,6 +610,18 @@ func validateIPMode(value string) error {
 }
 
 func validateConnectionSettings(scope string, values Globals) error {
+	if values.DNS != nil {
+		if err := values.DNS.Validate(); err != nil {
+			return fmt.Errorf("%s: %w", scope, err)
+		}
+	}
+	for name, seconds := range map[string]*Lifetime{"ike_lifetime": values.IKELifetime, "esp_lifetime": values.ESPLifetime} {
+		if seconds != nil {
+			if err := lifetime.Validate(int(*seconds)); err != nil {
+				return fmt.Errorf("%s: %s %w", scope, name, err)
+			}
+		}
+	}
 	for name, proposals := range map[string][]string{"ike_proposals": values.IKEProposals, "esp_proposals": values.ESPProposals} {
 		if proposals != nil && len(proposals) == 0 {
 			return fmt.Errorf("%s: %s must contain at least one proposal", scope, name)

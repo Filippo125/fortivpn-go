@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
+	"strings"
 )
 
 type IPMode string
@@ -35,12 +37,19 @@ func (r Route) String() string {
 
 type TunnelMethod string
 
+// DNSRule binds suffixes to their own resolver set. Empty Servers uses DNS.
+type DNSRule struct {
+	Servers []netip.Addr
+	Domains []string
+}
+
 type Config struct {
 	IPv4 *IPConfig
 	IPv6 *IPConfig
 
-	DNS     []netip.Addr
-	Domains []string
+	DNS      []netip.Addr
+	Domains  []string
+	SplitDNS []DNSRule
 
 	Routes4 []Route
 	Routes6 []Route
@@ -50,7 +59,7 @@ type Config struct {
 }
 
 func (c *Config) Empty() bool {
-	return c.IPv4 == nil && c.IPv6 == nil && len(c.DNS) == 0 && len(c.Domains) == 0 &&
+	return c.IPv4 == nil && c.IPv6 == nil && len(c.DNS) == 0 && len(c.Domains) == 0 && len(c.SplitDNS) == 0 &&
 		len(c.Routes4) == 0 && len(c.Routes6) == 0 && c.MTU == 0 && len(c.TunnelMethods) == 0
 }
 
@@ -71,7 +80,7 @@ func (c *Config) ForIPMode(mode IPMode) (*Config, error) {
 		}
 		selected.IPv6 = nil
 		selected.Routes6 = nil
-		selected.DNS = filterAddrs(c.DNS, false)
+		selected.selectDNS(c, false)
 		return &selected, nil
 	case IPModeIPv6:
 		if c.IPv6 == nil {
@@ -79,7 +88,7 @@ func (c *Config) ForIPMode(mode IPMode) (*Config, error) {
 		}
 		selected.IPv4 = nil
 		selected.Routes4 = nil
-		selected.DNS = filterAddrs(c.DNS, true)
+		selected.selectDNS(c, true)
 		return &selected, nil
 	case IPModeDualStack:
 		if c.IPv4 == nil || c.IPv6 == nil {
@@ -99,4 +108,59 @@ func filterAddrs(addrs []netip.Addr, ipv6 bool) []netip.Addr {
 		}
 	}
 	return selected
+}
+
+func (c *Config) selectDNS(src *Config, ipv6 bool) {
+	c.DNS = filterAddrs(src.DNS, ipv6)
+	c.SplitDNS = nil
+	for _, rule := range src.SplitDNS {
+		if len(rule.Servers) > 0 {
+			rule.Servers = filterAddrs(rule.Servers, ipv6)
+			if len(rule.Servers) == 0 {
+				continue
+			}
+		}
+		c.SplitDNS = append(c.SplitDNS, rule)
+	}
+}
+
+// AllDNS retains the flat server list used by the SSL tunnel handshake.
+func (c *Config) AllDNS() []netip.Addr {
+	servers := slices.Clone(c.DNS)
+	for _, rule := range c.SplitDNS {
+		for _, server := range rule.Servers {
+			if !slices.Contains(servers, server) {
+				servers = append(servers, server)
+			}
+		}
+	}
+	return servers
+}
+
+func DNSDomains(s string) []string {
+	return strings.FieldsFunc(s, func(r rune) bool {
+		return r == ',' || r == ';' || r == ' ' || r == '\t' || r == 0
+	})
+}
+
+// HasDefaultRoute recognizes a default selector and the equivalent pair of /1 routes.
+func (c *Config) HasDefaultRoute() bool {
+	return fullRoute(c.Routes4) || fullRoute(c.Routes6)
+}
+
+func fullRoute(routes []Route) bool {
+	var low, high bool
+	for _, r := range routes {
+		switch r.Destination.Bits() {
+		case 0:
+			return true
+		case 1:
+			if r.Destination.Addr().IsUnspecified() {
+				low = true
+			} else {
+				high = true
+			}
+		}
+	}
+	return low && high
 }

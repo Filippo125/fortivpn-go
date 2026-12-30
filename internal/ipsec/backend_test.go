@@ -80,6 +80,9 @@ func TestValidateRejectsUnsafeAndUnsupportedOptions(t *testing.T) {
 		"ipv6-only":         func(o *Options) { o.IPMode = network.IPModeIPv6 },
 		"secret-newline":    func(o *Options) { o.Password = "hidden\nsecret" },
 		"relative-socket":   func(o *Options) { o.SocketPath = "local.vici" },
+		"short-ike":         func(o *Options) { o.IKELifetime = 1 },
+		"negative-esp":      func(o *Options) { o.ESPLifetime = -1 },
+		"invalid-saml-uid":  func(o *Options) { o.SAMLUID = "invalid" },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -134,7 +137,7 @@ func TestAcceptsNegotiatedDualStackRoutes(t *testing.T) {
 		"local-ts":  []string{"2001:db8:200::10/128"},
 		"remote-ts": []string{"::/0"},
 	})
-	info, err := b.info("test", []*vici.Message{m})
+	info, err := (&connection{backend: b, name: "test"}).readState([]*vici.Message{m})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,6 +145,48 @@ func TestAcceptsNegotiatedDualStackRoutes(t *testing.T) {
 		t.Fatalf("negotiated routes = IPv4 %v, IPv6 %v", info.Config.Routes4, info.Config.Routes6)
 	}
 }
+func TestPasswordEAPBinding(t *testing.T) {
+	o := options()
+	assertEAPBinding(t, o, o.Username)
+}
+
+func assertEAPBinding(t *testing.T, o Options, identity string) {
+	t.Helper()
+	b, err := New(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeControl{}
+	b.control = f
+	s, err := b.Connect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var checkedSecret, checkedConnection bool
+	for i, command := range f.calls {
+		args := f.args[i]
+		switch command {
+		case "load-shared":
+			if args["type"] == "EAP" {
+				if !reflect.DeepEqual(args["owners"], []string{identity}) || args["data"] != string(o.Password) {
+					t.Fatal("EAP secret was not bound to the expected identity")
+				}
+				checkedSecret = true
+			}
+		case "load-conn":
+			local := args[f.name].(map[string]any)["local"].(map[string]any)
+			if local["eap_id"] != identity || local["id"] != o.Username {
+				t.Fatal("unexpected EAP or IKE identity")
+			}
+			checkedConnection = true
+		}
+	}
+	if !checkedSecret || !checkedConnection {
+		t.Fatal("missing VICI credential or connection")
+	}
+}
+
 func TestConnectAndCloseOwnOnlyNamedResources(t *testing.T) {
 	b, _ := New(options())
 	f := &fakeControl{}
@@ -188,8 +233,10 @@ func TestConnectAndCloseOwnOnlyNamedResources(t *testing.T) {
 func TestSetupFailureCleansWithIndependentContextAndRedactsErrors(t *testing.T) {
 	for _, stage := range []string{"load-shared", "load-conn", "initiate"} {
 		t.Run(stage, func(t *testing.T) {
-			b, _ := New(options())
-			failure := fmt.Errorf("rejected %s %s: %w", string(b.options.Password), string(b.options.PSK), context.Canceled)
+			o := options()
+			o.SAMLUID = "0123456789ABCDEF0123456789ABCDEF"
+			b, _ := New(o)
+			failure := fmt.Errorf("rejected %s %s %s: %w", string(o.Password), string(o.PSK), string(o.SAMLUID), context.Canceled)
 			f := &fakeControl{fail: stage, failure: failure}
 			b.control = f
 			ctx, cancel := context.WithCancel(context.Background())
@@ -198,7 +245,7 @@ func TestSetupFailureCleansWithIndependentContextAndRedactsErrors(t *testing.T) 
 			if err == nil || s != nil || !errors.Is(err, context.Canceled) {
 				t.Fatalf("Connect = %v, %v", s, err)
 			}
-			if strings.Contains(err.Error(), string(b.options.Password)) || strings.Contains(err.Error(), string(b.options.PSK)) {
+			if strings.Contains(err.Error(), string(o.Password)) || strings.Contains(err.Error(), string(o.PSK)) || strings.Contains(err.Error(), string(o.SAMLUID)) {
 				t.Fatal("error exposed credentials")
 			}
 			if f.canceled {
@@ -252,7 +299,7 @@ func TestRejectsUnsafeNegotiatedRoutes(t *testing.T) {
 			sa := m.Get("test").(*vici.Message)
 			child := sa.Get("child-sas").(*vici.Message).Get("child-1").(*vici.Message)
 			_ = child.Set("remote-ts", test.routes)
-			if _, err := b.info("test", []*vici.Message{m}); err == nil {
+			if _, err := (&connection{backend: b, name: "test"}).readState([]*vici.Message{m}); err == nil {
 				t.Fatal("accepted unsafe negotiated route")
 			}
 		})
@@ -275,7 +322,7 @@ func TestRejectsMissingIPv6AndIncorrectIdentity(t *testing.T) {
 			case "encapsulation":
 				_ = child.Set("encap", "no")
 			}
-			if _, err := b.info("test", []*vici.Message{m}); err == nil {
+			if _, err := (&connection{backend: b, name: "test"}).readState([]*vici.Message{m}); err == nil {
 				t.Fatal("accepted mismatched negotiated configuration")
 			}
 		})
@@ -387,6 +434,48 @@ func TestTCPRejectsKernelESPBeforeLoadingCredentials(t *testing.T) {
 	}
 }
 
+func TestIPsecLifetimesReachVICI(t *testing.T) {
+	for _, tt := range []struct {
+		name                        string
+		ike, esp                    int
+		ikeRekey, espRekey, espLife string
+	}{
+		{"defaults", 0, 0, "14400s", "3000s", "3600s"},
+		{"phase 1 only", 86400, 0, "77760s", "3000s", "3600s"},
+		{"phase 2 only", 0, 43200, "14400s", "38880s", "43200s"},
+		{"both phases", 86400, 43200, "77760s", "38880s", "43200s"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			o := options()
+			o.IPMode = network.IPModeDualStack
+			o.IKELifetime, o.ESPLifetime = tt.ike, tt.esp
+			b, err := New(o)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ike := msg(b.config("test")).Get("test").(*vici.Message)
+			if ike.Get("rekey_time") != tt.ikeRekey || ike.Get("reauth_time") != "0s" || ike.Get("life_time") != nil {
+				t.Fatalf("unexpected IKE schedule: %v", ike)
+			}
+			over, jitter := ike.Get("over_time"), ike.Get("rand_time")
+			if tt.ike == 0 {
+				if over != nil || jitter != nil {
+					t.Fatal("default IKE schedule must leave margin and jitter to charon")
+				}
+			} else if over != "8640s" || jitter != "0s" {
+				t.Fatalf("IKE over_time = %v, rand_time = %v", over, jitter)
+			}
+			children := ike.Get("children").(*vici.Message)
+			for i := range 2 {
+				child := children.Get(childName("test", i)).(*vici.Message)
+				if child.Get("rekey_time") != tt.espRekey || child.Get("life_time") != tt.espLife {
+					t.Fatalf("unexpected CHILD_SA schedule: %v", child)
+				}
+			}
+		})
+	}
+}
+
 func TestConfiguredProposalsReachVICI(t *testing.T) {
 	for _, custom := range []bool{false, true} {
 		o := options()
@@ -417,5 +506,61 @@ func TestConfiguredProposalsReachVICI(t *testing.T) {
 	o.IKEProposals = []string{"aes256,,sha256"}
 	if _, err := New(o); err == nil {
 		t.Fatal("accepted malformed proposal")
+	}
+}
+
+func TestIPsecDNSLifecycle(t *testing.T) {
+	o := options()
+	ctl := &fakeControl{}
+	ctl.mutate = func(m *vici.Message) {
+		sa := m.Get(ctl.name).(*vici.Message)
+		_ = sa.Set("fortivpn-dns4", []string{"\x0a\x01\x00\x35", "\x00\x00\x00\x00", "bad"})
+		_ = sa.Set("fortivpn-dns6", []string{string(netip.MustParseAddr("2001:db8::53").AsSlice())})
+		_ = sa.Set("fortivpn-domains", []string{"corp.example", "apps.example"})
+	}
+	applied, restored := 0, 0
+	o.ConfigureDNS = func(cfg *network.Config) (func(), error) {
+		applied++
+		if len(cfg.DNS) != 1 || cfg.DNS[0].String() != "10.1.0.53" || len(cfg.SplitDNS) != 1 || !reflect.DeepEqual(cfg.SplitDNS[0].Domains, []string{"corp.example", "apps.example"}) {
+			t.Fatalf("IKE DNS: %+v", cfg)
+		}
+		return func() {
+			if strings.Contains(strings.Join(ctl.calls, ","), "terminate") {
+				t.Error("DNS restored after terminate")
+			}
+			restored++
+		}, nil
+	}
+	b := &Backend{options: o, control: ctl}
+	active, err := b.Connect(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := active.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	active.Close()
+	if applied != 1 || restored != 1 {
+		t.Fatalf("apply %d, restore %d", applied, restored)
+	}
+	ctl.calls = nil
+	b.options.ConfigureDNS = func(*network.Config) (func(), error) { return nil, errors.New("DNS unavailable") }
+	if _, err = b.Connect(t.Context()); err == nil || !strings.Contains(strings.Join(ctl.calls, ","), "terminate") {
+		t.Fatal("DNS failure should unwind IPsec")
+	}
+}
+
+func TestFullTunnelDNS(t *testing.T) {
+	cfg := &network.Config{IPv4: &network.IPConfig{}, IPv6: &network.IPConfig{}, Routes4: []network.Route{{Destination: netip.MustParsePrefix("0.0.0.0/0")}}}
+	sa := msg(map[string]any{
+		"fortivpn-dns4":    []string{"\x0a\x01\x00\x35"},
+		"fortivpn-dns6":    []string{string(netip.MustParseAddr("2001:db8::53").AsSlice())},
+		"fortivpn-domains": []string{"corp.example"},
+	})
+	readDNS(sa, cfg)
+	if len(cfg.SplitDNS) != 0 || len(cfg.DNS) != 2 || cfg.DNS[1].String() != "2001:db8::53" {
+		t.Fatalf("unexpected full DNS: %+v", cfg)
 	}
 }

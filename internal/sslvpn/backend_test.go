@@ -227,3 +227,39 @@ func TestAuthenticationFailureClearsResult(t *testing.T) {
 		t.Fatal("authentication result was retained")
 	}
 }
+
+func TestSSLDNSLifecycle(t *testing.T) {
+	for _, stage := range []string{"disconnect", "cancel", "fail"} {
+		t.Run(stage, func(t *testing.T) {
+			b, _, _, steps := fixture()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			b.configureDNS = func(*network.Config) (func(), error) {
+				if stage == "cancel" {
+					cancel()
+				}
+				if stage == "fail" {
+					return nil, errors.New("DNS install failed")
+				}
+				return func() { *steps = append(*steps, "dns") }, nil
+			}
+			s, err := b.Connect(ctx)
+			if stage == "disconnect" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.Close()
+				s.Close()
+			} else if err == nil {
+				t.Fatal("expected setup failure")
+			}
+			want := []string{"dns", "routes", "device"}
+			if stage == "fail" {
+				want = want[1:]
+			}
+			if !reflect.DeepEqual(*steps, want) {
+				t.Fatalf("cleanup: %v", *steps)
+			}
+		})
+	}
+}

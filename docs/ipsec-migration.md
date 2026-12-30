@@ -103,9 +103,8 @@ only if a suitable maintained implementation satisfies those requirements.
    FortiClient support does not establish third-party backend compatibility.
 5. **Operational completeness.** Verify rekeying, dead-peer detection,
    reconnect, sleep/wake, network changes, IPv6/dual-stack, and negotiated
-   traffic selectors. Keep DNS display-only until a separate reversible DNS
-   integration is implemented. Report unsupported requested capabilities
-   explicitly rather than silently dropping them.
+   traffic selectors. Verify that [temporary macOS DNS](../README.md#macos-dns-for-ipsec-and-ssl-vpn)
+   disappears after disconnect. Other platforms retain display-only DNS.
 6. **Migration release.** Publish tested OS/backend/FortiOS/authentication
    combinations, installation prerequisites, and working profile examples.
    Switch a deployment to IPsec only after its gateway and client checks pass.

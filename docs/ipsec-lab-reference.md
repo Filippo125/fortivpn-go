@@ -169,8 +169,9 @@ end
 ```
 
 `dns-mode auto` comunica i DNS di sistema del FortiGate. Per le prime prove
-usare direttamente gli indirizzi degli host. Nel piano del client, i DNS
-rimangono display-only fino a un'integrazione reversibile dedicata.
+usare direttamente gli indirizzi degli host. Per lo split DNS su macOS
+impostare i domini interni sul FortiGate o nel campo YAML `dns.domains`.
+Controllare che le reti negoziate includano i resolver.
 
 La PSK autentica il gateway nel profilo iniziale; EAP autentica l'utente.
 Questo profilo non permette di verificare CA, certificato e identità certificata

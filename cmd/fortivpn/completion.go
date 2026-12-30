@@ -45,6 +45,9 @@ _fortivpn() {
   fi
   _arguments \
     '--config[JSON or YAML configuration file]:file:_files' \
+    '--stats[Show live traffic statistics]' \
+    '--ike-lifetime[Phase 1 IKE lifetime]:seconds:' \
+    '--esp-lifetime[Phase 2 ESP lifetime]:seconds:' \
     '--instance[instance selector]:selector:_fortivpn_instance_selectors' \
     '*:argument:'
 }
@@ -88,7 +91,7 @@ const bashCompletion = `_fortivpn() {
     COMPREPLY=( $(compgen -f -- "$cur") )
     return
   fi
-  COMPREPLY=( $(compgen -W '--config --instance --protocol --port --realm --remote-id --transport --tcp-port --socket --ip-mode --browser --saml --username --password --password-stdin --psk --timeout --insecure --debug' -- "$cur") )
+  COMPREPLY=( $(compgen -W '--config --instance --protocol --port --realm --remote-id --transport --tcp-port --stats --ike-lifetime --esp-lifetime --socket --ip-mode --browser --saml --username --password --password-stdin --psk --timeout --insecure --debug' -- "$cur") )
 }
 
 complete -F _fortivpn fortivpn
@@ -117,6 +120,9 @@ const fishCompletion = `function __fortivpn_instance_selectors
 end
 
 complete -c fortivpn -l config -r -F -d 'JSON or YAML configuration file'
+complete -c fortivpn -l stats -d 'Show live traffic statistics'
+complete -c fortivpn -l ike-lifetime -x -d 'Phase 1 IKE lifetime in seconds'
+complete -c fortivpn -l esp-lifetime -x -d 'Phase 2 ESP lifetime in seconds'
 complete -c fortivpn -l instance -r -a '(__fortivpn_instance_selectors)' -d 'Instance selector'
 complete -c fortivpn -n '__fish_seen_subcommand_from connect' -a '(__fortivpn_instance_selectors)' -d 'Instance selector'
 `

@@ -1,0 +1,59 @@
+--- a/src/libcharon/sa/ikev2/tasks/ike_config.c
++++ b/src/libcharon/sa/ikev2/tasks/ike_config.c
+@@ -285,8 +285,14 @@
+ 			while (enumerator->enumerate(enumerator, &host))
+ 			{
+ 				cp->add_attribute(cp, build_vip(host));
++				/* Request DNS without loading an OS resolver plugin. */
++				cp->add_attribute(cp, configuration_attribute_create_chunk(
++					PLV2_CONFIGURATION_ATTRIBUTE, host->get_family(host) == AF_INET ?
++					INTERNAL_IP4_DNS : INTERNAL_IP6_DNS, chunk_empty));
+ 			}
+ 			enumerator->destroy(enumerator);
++			cp->add_attribute(cp, configuration_attribute_create_chunk(
++				PLV2_CONFIGURATION_ATTRIBUTE, INTERNAL_DNS_DOMAIN, chunk_empty));
+ 			this->vip_requested = TRUE;
+ 		}
+ 
+--- a/src/libcharon/plugins/vici/vici_query.c
++++ b/src/libcharon/plugins/vici/vici_query.c
+@@ -398,6 +398,27 @@
+ 	}
+ }
+ 
++/* Keep the original CP bytes. Only expose the DNS attributes of this SA. */
++static void list_dns(vici_builder_t *b, ike_sa_t *sa, char *name,
++					 configuration_attribute_type_t wanted)
++{
++	configuration_attribute_type_t type;
++	chunk_t data;
++	bool handled;
++
++	enumerator_t *e = sa->create_attribute_enumerator(sa);
++	b->begin_list(b, name);
++	while (e->enumerate(e, &type, &data, &handled))
++	{
++		if (type == wanted && data.len)
++		{
++			b->add(b, VICI_LIST_ITEM, data);
++		}
++	}
++	b->end_list(b);
++	e->destroy(e);
++}
++
+ /**
+  * List details of an IKE_SA
+  */
+@@ -513,6 +534,11 @@
+ 	}
+ 
+ 	list_vips(this, b, ike_sa, TRUE, "local-vips");
++	list_dns(b, ike_sa, "fortivpn-dns4", INTERNAL_IP4_DNS);
++	list_dns(b, ike_sa, "fortivpn-dns6", INTERNAL_IP6_DNS);
++	list_dns(b, ike_sa, "fortivpn-domains", INTERNAL_DNS_DOMAIN);
++	list_dns(b, ike_sa, "fortivpn-suffix", UNITY_DEF_DOMAIN);
++	list_dns(b, ike_sa, "fortivpn-split", UNITY_SPLITDNS_NAME);
+ 	list_vips(this, b, ike_sa, FALSE, "remote-vips");
+ 
+ 	list_task_queue(this, b, ike_sa, TASK_QUEUE_QUEUED, "tasks-queued");

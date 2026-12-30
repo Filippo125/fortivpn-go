@@ -27,6 +27,7 @@ func TestIPsecSAMLPerformsBootstrapAndReturnsCallbackCredentials(t *testing.T) {
 func testIPsecSAMLExchange(t *testing.T, loginHint, wantURL string) {
 	t.Helper()
 	var callbackURL string
+	postedUID := make(chan string, 1)
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/saml_login" {
 			t.Fatalf("request = %s %s", r.Method, r.URL.String())
@@ -42,8 +43,9 @@ func testIPsecSAMLExchange(t *testing.T, loginHint, wantURL string) {
 		}
 		uid := r.Form.Get("UID")
 		if len(uid) != 32 || strings.ToUpper(uid) != uid {
-			t.Fatalf("UID = %q", uid)
+			t.Fatal("invalid bootstrap UID")
 		}
+		postedUID <- uid
 		callback, err := url.Parse(callbackURL)
 		if err != nil {
 			t.Fatal(err)
@@ -75,7 +77,7 @@ func testIPsecSAMLExchange(t *testing.T, loginHint, wantURL string) {
 			if rawURL != wantURL {
 				t.Fatalf("browser URL = %q, want %q", rawURL, wantURL)
 			}
-			response, err := http.Get(callbackURL + "?username=alice%40example.test&tokenid=temporary-token")
+			response, err := http.Get(callbackURL + "?username=alice%40example.test&tokenid=temporary-token&UID=ignored")
 			if err != nil {
 				return err
 			}
@@ -102,8 +104,15 @@ func testIPsecSAMLExchange(t *testing.T, loginHint, wantURL string) {
 		t.Fatalf("username = %q, want %q", got, want)
 	}
 	if got, want := string(credentials.Token), "temporary-token"; got != want {
-		t.Fatalf("token = %q, want %q", got, want)
+		t.Fatal("callback token mismatch")
 	}
+	uid := <-postedUID
+	if string(credentials.UID) != uid {
+		t.Fatal("SAML UID changed between bootstrap and callback")
+	}
+	o := options()
+	o.Username, o.SAMLUID, o.Password = credentials.Username, credentials.UID, credentials.Token
+	assertEAPBinding(t, o, uid)
 }
 
 func TestIPsecSAMLRejectsInvalidGateway(t *testing.T) {

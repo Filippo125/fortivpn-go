@@ -6,7 +6,10 @@ can create a native TUN interface to forward the allocated IPv4 and/or IPv6 traf
 
 ## Requirements
 
-- Go 1.25 or later to build from source.
+- Go 1.27.1 or later to build from source.
+- For a standalone macOS IPsec build, use `make macos-ipsec` on macOS.
+  The resulting executable includes strongSwan and libcrypto. See the
+  [native build instructions](docs/ipsec-macos-tcp.md#build-macos).
 - macOS or Linux (Ubuntu 22.04+) for `sslvpn connect` and `debug tun create`.
 - On Ubuntu, the `iproute2` package and the `/dev/net/tun` device must be
   available (both are normally present on a standard installation).
@@ -28,15 +31,10 @@ is `/usr/local/bin/fortivpn`. For a user-local installation, run
 
 ## Continuous integration builds
 
-GitHub Actions runs formatting, vet, race-enabled tests, and native tests on
-Linux, macOS, and Windows for every push and pull request. After the checks
-pass, it cross-compiles downloadable binaries for macOS, Linux, and Windows on
-both `amd64` and `arm64`. The binaries are available for 14 days in the
-**Artifacts** section of the workflow run, packaged as `.tar.gz` on Unix and
-`.zip` on Windows, with a SHA-256 checksum alongside each archive.
-
-Windows builds support commands that do not require a native TUN device; VPN
-tunnel creation is currently implemented only for macOS and Linux.
+GitHub Actions runs formatting, vet, race-enabled tests and native tests.
+The macOS ARM64 job builds the embedded daemon on macOS. Linux binaries
+for amd64 and arm64 use an external daemon for IPsec. Archives and SHA-256
+checksums are available for 14 days in the workflow's **Artifacts** section.
 
 ## Releases
 
@@ -115,8 +113,8 @@ fortivpn connect company/lab
 
 `globals` supports `insecure`, `ip_mode`, `timeout`, `browser`, `username`,
 `password`, `protocol`, `remote_id`, `transport`, `tcp_port`, `saml_port`,
-`socket`, and the
-IPsec-only `psk`. Each entry in the `groups` dictionary supports the same
+`socket`, and the IPsec settings `psk`, `ike_proposals`, `esp_proposals`,
+`ike_lifetime` and `esp_lifetime`. Each entry in the `groups` dictionary supports the same
 values plus `saml`. An instance supports all of those values plus `name`,
 `group`, `gateway`, `port`, and `realm`. Field names and unknown values are
 checked strictly.
@@ -270,8 +268,80 @@ sudo go run ./cmd/fortivpn sslvpn connect vpn.example.com \
 ```
 
 On shutdown, the client removes the routes it installed and closes the TUN
-interface. DNS servers and search domains returned by FortiGate are displayed
-but deliberately not applied globally.
+interface. On macOS it also removes the session's DNS resolvers.
+
+### Live connection statistics
+
+Both IPsec and SSL-VPN refresh one terminal line every second after setup.
+RX shows data received and TX shows data sent. Rates use bytes per second.
+Wide terminals also show packet counts.
+
+```text
+UP 00:12:34 | RX 28.5 MiB  512 KiB/s | TX 3.2 MiB  12.0 KiB/s | Packets 21842 in / 3921 out
+```
+
+Ctrl-C disconnects and prints a final summary. IPsec uses the latest
+strongSwan counters sampled by the session monitor, so the final fraction
+of a second may be missing. SSL-VPN counts successfully forwarded IP packets.
+These counters measure tunnel traffic and exclude unrelated network activity.
+
+Redirected output gets only the final summary by default. Pass `--stats`
+to record periodic lines in a log or `--stats=false` to disable statistics.
+These flags apply to `connect`, `ipsec connect`, and `sslvpn connect`.
+
+### macOS DNS for IPsec and SSL-VPN
+
+The standalone macOS client reads DNS servers and domains from FortiGate
+after authentication. SSL-VPN uses the gateway XML, preserving the servers
+for each split DNS rule. Embedded strongSwan requests IPv4/IPv6 DNS and
+IKEv2 internal domains in Mode Config. Stock external strongSwan lacks the
+extra VICI fields used here. With that daemon, supply `dns.servers` in YAML.
+
+You can omit `dns` for automatic selection. Fields inherit individually
+from `globals` to group to instance. For example, these settings use
+FortiGate servers by default and override them for one split DNS profile.
+
+```yaml
+globals:
+  dns:
+    mode: auto
+instances:
+  - name: office
+    gateway: vpn.example.com
+    protocol: ipsec
+    dns:
+      mode: full
+  - name: lab
+    gateway: lab.example.com
+    protocol: sslvpn
+    dns:
+      mode: split
+      servers: [10.20.0.53, "2001:db8::53"]
+      domains: [corp.example, lab.example]
+```
+
+| `dns.mode` | DNS behavior |
+| --- | --- |
+| `auto` (default) | Honor split rules or explicit YAML domains. Otherwise a default route (`/0` or both `/1` halves) selects full DNS. On a split tunnel, use the supplied suffixes. Without usable servers or matching suffixes, report that system DNS is unchanged. |
+| `full` | Use the general VPN DNS servers as the default resolver. More specific split rules still apply. |
+| `split` | Use VPN resolvers for the specified suffixes and their subdomains. Other queries keep their existing resolvers. |
+| `off` | Leave system DNS unchanged. |
+
+`servers` replaces gateway servers, including those in split rules.
+`domains` replaces all gateway suffixes and split mappings with one list
+using the general servers. Use literal addresses of a negotiated IP family
+and ensure the VPN routes cover the DNS servers. The DNS settings do not
+create routes. Explicit full or split settings that cannot be applied stop
+the connection and unwind setup.
+
+The macOS build uses cgo and Apple's [SystemConfiguration session keys](https://developer.apple.com/documentation/systemconfiguration/kscdynamicstoreusesessionkeys).
+Each session creates temporary resolvers without editing network service
+preferences or `/etc/resolv.conf`. Compare `scutil --dns` before connecting,
+while connected and after Ctrl-C. To test a hostname through the macOS
+resolver, use `dscacheutil -q host -a name host.corp.example` with a real
+internal hostname. Apps using their own DNS service may bypass system DNS.
+Inspection and probe commands never apply DNS. Other platforms and macOS
+builds without cgo keep the system settings unchanged in automatic mode.
 
 ### IP mode
 
@@ -327,6 +397,19 @@ General Public License v3.0. See [LICENSE](LICENSE).
 
 ## IPsec sperimentale
 
+Su macOS il binario prodotto da `make macos-ipsec` incorpora strongSwan.
+Ometti `socket` dal profilo per avviare e arrestare automaticamente il
+daemon privato. Per ignorare un percorso già salvato usa `--socket=`.
+
+```sh
+sudo ./.local/ipsec/fortivpn connect company/lab
+```
+
+Il client verifica il daemon prima del login SAML. Ctrl-C chiude il tunnel,
+arresta il processo e rimuove i file temporanei. Un percorso `socket`
+esplicito seleziona un daemon esterno. Le build ottenute con il solo
+`go build` e quelle Linux richiedono un daemon dedicato già avviato.
+
 È disponibile `fortivpn ipsec connect`, basato su un daemon strongSwan dedicato
 controllato tramite VICI. Il prototipo Linux supporta il profilo di laboratorio
 IKEv2 PSK + EAP-MSCHAPv2 su UDP/NAT-T con split routing IPv4/IPv6.
@@ -339,7 +422,9 @@ Le credenziali possono essere lette dalla stessa configurazione usata dalla
 SSL-VPN. La configurazione selezionata fornisce `gateway`, `username`,
 `password`, `psk`, `ip_mode` e `timeout`. Per SAML, impostare `saml: true`,
 configurare la PSK e omettere la password. Il campo facoltativo `username`
-suggerisce l’account al browser. Con trasporto TCP, `saml_port`
+suggerisce l’account al browser. Il client riusa l’UID della richiesta SAML
+come identità EAP e il token temporaneo del callback come segreto EAP.
+Con trasporto TCP, `saml_port`
 usa per default `tcp_port`; specificarlo quando FortiGate usa una porta SAML
 separata. Il bootstrap HTTPS verifica il certificato del FortiGate; per una
 diagnostica controllata con certificato di laboratorio è disponibile
@@ -360,6 +445,25 @@ IPsec resta separato da quello SSL-VPN.
 
 Il trasporto IPsec TCP sperimentale e la build macOS nativa sono descritti nella
 [reference macOS/TCP](docs/ipsec-macos-tcp.md).
+
+### Durata delle chiavi IPsec
+
+Per riprodurre i valori **Key Life** di FortiClient, indica la durata massima
+in secondi interi. Per esempio, per 24 ore in fase 1 e 12 ore in fase 2
+aggiungi questi campi al profilo IPsec in YAML o JSON.
+
+```yaml
+ike_lifetime: 86400
+esp_lifetime: 43200
+```
+
+Le due opzioni si possono impostare separatamente in `globals`, nel gruppo o
+nell’istanza. Se le ometti, le rispettive impostazioni di rinnovo rimangono
+invariate. Per sovrascriverle solo per una connessione usa
+`fortivpn connect company/lab --ike-lifetime 86400 --esp-lifetime 43200`.
+Gli stessi flag sono disponibili con `ipsec connect` e `config add-instance`.
+Il [backend IPsec](docs/ipsec-backend.md#durata-e-rinnovo-delle-chiavi)
+avvia il rinnovo prima della scadenza.
 
 ### Proposte crittografiche IPsec
 

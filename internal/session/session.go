@@ -4,9 +4,14 @@ package session
 
 import (
 	"context"
+	"time"
 
 	"github.com/Filippo125/fortivpn-go/internal/network"
 )
+
+// ConfigureDNS installs DNS after route setup. The returned function, if any,
+// must be called before removing routes or closing the tunnel.
+type ConfigureDNS func(*network.Config) (func(), error)
 
 // Backend establishes a session, including its network configuration. On error
 // it must release all resources acquired during setup. The setup context does
@@ -23,6 +28,14 @@ type Info struct {
 	Config    *network.Config
 }
 
+// Stats contains cumulative traffic for one VPN session. A zero SampledAt
+// indicates that the backend has not reported counters yet.
+type Stats struct {
+	SampledAt            time.Time
+	RXBytes, TXBytes     uint64
+	RXPackets, TXPackets uint64
+}
+
 // Session owns its interface, routes, transport, and teardown. Run is called
 // once, blocks until disconnect or cancellation, and releases all owned state
 // before returning. Close is idempotent and may be called concurrently with Run.
@@ -30,6 +43,8 @@ type Info struct {
 // OS-managed backends need not expose packets or use a TUN device.
 type Session interface {
 	Info() Info
+	// Stats is safe to read during Run and after Close. It performs no I/O.
+	Stats() Stats
 	Run(context.Context) error
 	Close() error
 }

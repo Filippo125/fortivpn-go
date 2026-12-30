@@ -12,7 +12,7 @@ import (
 func TestPacketEngineForwardsIPv4AndIPv6(t *testing.T) {
 	device := newMemoryDevice([][]byte{{0x45, 0, 0, 0}, {0x60, 0, 0, 0}})
 	transport := &memoryTunnel{incoming: [][]byte{{0x60, 0, 0, 0}, {0x45, 0, 0, 0}}}
-	engine := PacketEngine{Device: device, Tunnel: transport}
+	engine := PacketEngine{Device: device, Tunnel: transport, Counters: &Counters{}}
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
@@ -20,6 +20,9 @@ func TestPacketEngineForwardsIPv4AndIPv6(t *testing.T) {
 		t.Fatalf("Run() error = %v", err)
 	}
 
+	if stats := engine.Counters.Stats(); stats.RXPackets != 2 || stats.TXPackets != 2 || stats.RXBytes != 8 || stats.TXBytes != 8 {
+		t.Fatalf("forwarded traffic = %+v", stats)
+	}
 	if !transport.connected {
 		t.Fatal("tunnel was not connected")
 	}

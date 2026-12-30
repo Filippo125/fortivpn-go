@@ -14,7 +14,7 @@ func TestParseNetworkConfigDualStack(t *testing.T) {
 	if config.IPv6 == nil || config.IPv6.Address.String() != "2001:db8:1234::12/128" {
 		t.Fatalf("IPv6 = %#v", config.IPv6)
 	}
-	if len(config.DNS) != 3 || len(config.Domains) != 3 || len(config.Routes4) != 1 || len(config.Routes6) != 1 {
+	if len(config.DNS) != 2 || len(config.Domains) != 1 || len(config.SplitDNS) != 1 || len(config.SplitDNS[0].Domains) != 2 || config.SplitDNS[0].Servers[0].String() != "10.20.0.54" || len(config.AllDNS()) != 3 || len(config.Routes4) != 1 || len(config.Routes6) != 1 {
 		t.Fatalf("config = %#v", config)
 	}
 	if config.MTU != 1420 || len(config.TunnelMethods) != 2 {
@@ -52,5 +52,24 @@ func TestParseNetworkConfigDoesNotInferRouteForNegatedEmptySplitTunnel(t *testin
 	}
 	if len(config.Routes6) != 0 {
 		t.Fatalf("IPv6 routes = %#v", config.Routes6)
+	}
+}
+
+func TestSplitDNSFamilySelection(t *testing.T) {
+	cfg, err := ParseNetworkConfig([]byte(`<sslvpn>
+        <assigned-addr ipv4="10.0.0.1" ipv6="2001:db8::1"/>
+        <dns ip="10.0.0.53" domain="corp.example;test.example"/>
+        <split-dns domains="one.test" dnsserver1="10.0.0.54" dnsserver2="0.0.0.0"/>
+        <split-dns domains="two.test" dnsserver1="2001:db8::53"/>
+    </sslvpn>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	v4, err := cfg.ForIPMode("ipv4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(v4.Domains) != 2 || len(v4.SplitDNS) != 1 || v4.SplitDNS[0].Domains[0] != "one.test" || len(v4.AllDNS()) != 2 || len(cfg.SplitDNS) != 2 {
+		t.Fatalf("wrong split selection: %+v", v4)
 	}
 }

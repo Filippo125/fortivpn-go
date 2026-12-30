@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux || darwin
 
 package auth
 
@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"syscall"
 )
@@ -21,6 +22,9 @@ var (
 // client itself was launched through sudo. The VPN process remains privileged
 // so it can create the TUN interface and install routes.
 func newBrowserCommand(name string, args ...string) (*exec.Cmd, error) {
+	if runtime.GOOS == "darwin" && name == "open" {
+		name = "/usr/bin/open"
+	}
 	cmd := exec.Command(name, args...)
 	if currentEUID() != 0 {
 		return cmd, nil
@@ -51,6 +55,9 @@ func newBrowserCommand(name string, args ...string) (*exec.Cmd, error) {
 	cmd.Env = setEnvironment(cmd.Env, "HOME", desktopUser.HomeDir)
 	cmd.Env = setEnvironment(cmd.Env, "USER", desktopUser.Username)
 	cmd.Env = setEnvironment(cmd.Env, "LOGNAME", desktopUser.Username)
+	if runtime.GOOS == "darwin" {
+		return cmd, nil
+	}
 
 	runtimeDir := filepath.Join("/run/user", rawUID)
 	if info, statErr := os.Stat(runtimeDir); statErr == nil && info.IsDir() {
