@@ -49,8 +49,8 @@ sleep/wake e cambi di rete. Il test di perdita sessione termina una SA:
 non simula un'interruzione fisica della rete o verifica i tempi DPD.
 
 SAML/MFA con browser esterno è implementato ma non ancora verificato sul
-gateway; certificati, DNS di sistema e riconnessione automatica non sono
-implementati. Non è ancora un rilascio multipiattaforma.
+gateway. I DNS di sistema sono gestiti su macOS e restano esclusi da
+queste prove Linux. Certificati e riconnessione automatica non sono implementati.
 
 Per ripetere le prove usare la [reference del backend](ipsec-backend.md)
 e la [configurazione FortiGate](ipsec-lab-reference.md). Le credenziali

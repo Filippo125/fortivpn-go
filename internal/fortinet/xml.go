@@ -112,28 +112,27 @@ func parseElement(config *network.Config, name string, attrs map[string]string, 
 		parseIPConfig(config, attrs, "ip", false)
 		parseIPConfig(config, attrs, "addr", false)
 	}
-	if name == "dns" || name == "dns-server" || name == "dns_server" {
-		for _, key := range []string{"ip", "ipv4", "ipv6", "addr", "address"} {
-			if addr, err := netip.ParseAddr(attrs[key]); err == nil {
+	switch name {
+	case "dns", "dns-server", "dns_server", "dns-suffix", "dns_suffix":
+		for _, key := range []string{"ip", "ipv4", "ipv6", "addr", "address", "dnsserver1", "dnsserver2", "dnsserver3"} {
+			if addr, err := netip.ParseAddr(attrs[key]); err == nil && !addr.IsUnspecified() {
 				config.DNS = appendUniqueAddr(config.DNS, addr)
 			}
 		}
-		for _, key := range []string{"domain", "suffix", "search"} {
-			if value := attrs[key]; value != "" {
-				config.Domains = appendUniqueString(config.Domains, value)
-			}
-		}
-	}
-	if name == "split-dns" || name == "split_dns" {
-		for _, domain := range strings.Split(attrs["domains"], ",") {
-			if domain = strings.TrimSpace(domain); domain != "" {
+		for _, key := range []string{"domain", "domains", "suffix", "search", "dns-suffix"} {
+			for _, domain := range network.DNSDomains(attrs[key]) {
 				config.Domains = appendUniqueString(config.Domains, domain)
 			}
 		}
+	case "split-dns", "split_dns":
+		rule := network.DNSRule{Domains: network.DNSDomains(attrs["domains"] + " " + attrs["domain"])}
 		for index := 1; index <= 9; index++ {
-			if addr, err := netip.ParseAddr(attrs["dnsserver"+strconv.Itoa(index)]); err == nil {
-				config.DNS = appendUniqueAddr(config.DNS, addr)
+			if addr, err := netip.ParseAddr(attrs["dnsserver"+strconv.Itoa(index)]); err == nil && !addr.IsUnspecified() {
+				rule.Servers = appendUniqueAddr(rule.Servers, addr)
 			}
+		}
+		if len(rule.Domains) > 0 {
+			config.SplitDNS = append(config.SplitDNS, rule)
 		}
 	}
 	if name == "addr" || name == "route" || name == "routev4" || name == "routev6" {
@@ -163,6 +162,11 @@ func parseText(config *network.Config, name, raw string) {
 	value := strings.TrimSpace(raw)
 	if value == "" {
 		return
+	}
+	if name == "dns-suffix" || name == "dns_suffix" {
+		for _, domain := range network.DNSDomains(value) {
+			config.Domains = appendUniqueString(config.Domains, domain)
+		}
 	}
 	if name == "mtu" {
 		if mtu, err := strconv.Atoi(value); err == nil && mtu > 0 {

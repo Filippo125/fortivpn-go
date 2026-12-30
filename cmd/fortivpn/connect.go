@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/user"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	appconfig "github.com/Filippo125/fortivpn-go/internal/config"
@@ -16,6 +18,12 @@ const connectUsage = `Usage: fortivpn connect <group/instance> [--config PATH] [
 Loads the selected instance and dispatches to its configured protocol.
 The default configuration is ~/.config/fortivpn/config.yaml; set
 FORTIVPN_CONFIG or pass --config to use another file.
+
+Connect options:
+` + statsHelp + `
+IPsec options:
+  --ike-lifetime SEC   Phase 1 (IKE) lifetime in seconds
+  --esp-lifetime SEC   Phase 2 (ESP) lifetime in seconds
 `
 
 func runConnect(args []string, out io.Writer) error {
@@ -72,6 +80,20 @@ func defaultConfigPath() (string, error) {
 		return "", fmt.Errorf("find home directory for default configuration: %w", err)
 	}
 	return filepath.Join(home, ".config", "fortivpn", "config.yaml"), nil
+}
+
+// sudo on macOS may replace HOME with /var/root. Resolve the invoking
+// user's profile for reads only, leaving config add-instance unchanged.
+func readConfigPath() (string, error) {
+	uid := os.Getenv("SUDO_UID")
+	if runtime.GOOS == "darwin" && os.Geteuid() == 0 && uid != "" && uid != "0" && os.Getenv("FORTIVPN_CONFIG") == "" {
+		desktop, err := user.LookupId(uid)
+		if err != nil {
+			return "", fmt.Errorf("find sudo user's configuration: %w", err)
+		}
+		return filepath.Join(desktop.HomeDir, ".config", "fortivpn", "config.yaml"), nil
+	}
+	return defaultConfigPath()
 }
 
 func withoutOption(args []string, name string) ([]string, error) {

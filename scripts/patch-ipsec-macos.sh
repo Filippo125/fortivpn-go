@@ -46,3 +46,18 @@ pfroute_actual=$(shasum -a 256 "$pfroute_target" | awk '{print $1}')
  echo 'Verifica dei sorgenti strongSwan modificati fallita.' >&2
  exit 1
 }
+
+dns_digest() {
+  cat "$source_dir/src/libcharon/sa/ikev2/tasks/ike_config.c" \
+      "$source_dir/src/libcharon/plugins/vici/vici_query.c" | shasum -a 256 | awk '{print $1}'
+}
+dns_original=950efbd59ab9dd586759c2dce5004f5fadffa4e66600e42d85d672dda3065d07
+dns_patched=ece87324c643252dc8a782d8a2eb4f24e55f861dd03ba6c7db85153cd7a4674c
+case "$(dns_digest)" in
+  "$dns_original")
+    patch --batch --forward -p1 -d "$source_dir" < "$repo_dir/patches/strongswan/0006-ikev2-dns-vici.patch"
+    ;;
+  "$dns_patched") echo 'Patch DNS VICI già applicata.' ;;
+  *) echo 'Sorgenti DNS VICI inattesi.' >&2; exit 1 ;;
+esac
+[[ "$(dns_digest)" == "$dns_patched" ]] || { echo 'Verifica patch DNS fallita.' >&2; exit 1; }

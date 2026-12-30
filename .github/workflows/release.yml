@@ -44,8 +44,8 @@ jobs:
   build:
     name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
     needs: test
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    runs-on: ${{ matrix.goos == 'darwin' && 'macos-latest' || 'ubuntu-latest' }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -73,6 +73,16 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: true
 
+      - name: Build and verify standalone macOS client
+        if: matrix.goos == 'darwin'
+        run: |
+          make macos-ipsec
+          go test -tags fortivpn_embedded -count=1 ./...
+          go test -tags fortivpn_embedded -c -o .local/ipsec/embedded.test ./internal/ipsec
+          sudo -n env FORTIVPN_TEST_EMBEDDED=1 .local/ipsec/embedded.test -test.run '^TestEmbeddedCharonVICI$' -test.v
+          go test -c -o .local/ipsec/dns.test ./internal/vpndns
+          sudo -n env FORTIVPN_TEST_DNS=1 .local/ipsec/dns.test -test.run '^TestMacOSSessionResolver$' -test.v
+
       - name: Build and package binary
         shell: bash
         env:
@@ -91,16 +101,22 @@ jobs:
           fi
 
           mkdir -p package dist
-          go build -trimpath -ldflags="-s -w" -o "package/${binary}" ./cmd/fortivpn
+          if [[ "${GOOS}" == "darwin" ]]; then
+            cp .local/ipsec/fortivpn .local/ipsec/THIRD-PARTY.txt package/
+          else
+            go build -trimpath -ldflags="-s -w" -o "package/${binary}" ./cmd/fortivpn
+          fi
           cp README.md LICENSE package/
 
           if [[ "${GOOS}" == "windows" ]]; then
             (cd package && zip -q "../dist/${archive}.zip" "${binary}" README.md LICENSE)
+          elif [[ "${GOOS}" == "darwin" ]]; then
+            tar -C package -czf "dist/${archive}.tar.gz" "${binary}" README.md LICENSE THIRD-PARTY.txt
           else
             tar -C package -czf "dist/${archive}.tar.gz" "${binary}" README.md LICENSE
           fi
 
-          (cd dist && sha256sum "${archive}."* > "${archive}.sha256")
+          (cd dist && shasum -a 256 "${archive}."* > "${archive}.sha256")
 
       - name: Upload release files
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

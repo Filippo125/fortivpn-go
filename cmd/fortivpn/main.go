@@ -52,6 +52,7 @@ Authentication:
   --timeout <duration>   SAML authentication timeout (default 5m)
   --insecure             Disable TLS certificate verification (unsafe)
   --debug                Print redacted HTTP control-plane diagnostics
+` + statsHelp + `
 
 TUN options:
   --ipv4 <prefix>        IPv4 prefix, e.g. 10.20.4.12/32
@@ -67,7 +68,7 @@ Debug commands:
 SSL-VPN connect:
   Creates a native TUN interface, applies the addresses and split-tunnel
   routes supplied by the gateway, and forwards IPv4/IPv6 packets until Ctrl-C.
-  DNS server settings are reported but left unchanged.
+  On macOS, connect applies temporary VPN DNS. Configure dns.mode in YAML.
 `
 
 const (
@@ -75,7 +76,7 @@ const (
 	inspectSyntax      = "fortivpn debug sslvpn inspect" + sslVPNArguments
 	probeSyntax        = "fortivpn debug sslvpn probe" + sslVPNArguments
 	tunCreateSyntax    = "fortivpn debug tun create [--ipv4 prefix] [--ipv4-gateway addr] [--ipv6 prefix] [--mtu bytes]"
-	sslVPNConnectUsage = "Usage: fortivpn sslvpn connect" + sslVPNArguments + "\n"
+	sslVPNConnectUsage = "Usage: fortivpn sslvpn connect" + sslVPNArguments + "\n" + statsHelp
 )
 
 func main() {
@@ -402,6 +403,7 @@ func runSSLVPNConnect(args []string, out io.Writer) error {
 	passwordStdin := fs.Bool("password-stdin", false, "")
 	insecure := fs.Bool("insecure", fileConfig.Insecure, "")
 	debug := fs.Bool("debug", false, "")
+	stats := fs.Bool("stats", true, "")
 	ipMode := fs.String("ip-mode", defaultString(fileConfig.IPMode, string(network.IPModeAuto)), "")
 	browser := fs.String("browser", defaultString(fileConfig.Browser, "chrome"), "")
 	timeout := fs.Duration("timeout", defaultDuration(fileConfig.Timeout, 5*time.Minute), "")
@@ -442,11 +444,19 @@ func runSSLVPNConnect(args []string, out io.Writer) error {
 		return err
 	}
 
+	// Print cleanup warnings after the live status line is finished.
+	var cleanupErr error
+	defer func() {
+		if cleanupErr != nil {
+			fmt.Fprintf(out, "Warning: %v\n", cleanupErr)
+		}
+	}()
 	options := sslvpn.Options{
 		Client:         fortinet.ClientOptions{Gateway: gateway, Port: *port, Insecure: *insecure},
 		Authenticator:  sslVPNAuthenticator(*saml, *username, passwordValue, *realm, *browser, out),
 		IPMode:         mode,
-		OnCleanupError: func(err error) { fmt.Fprintf(out, "Warning: %v\n", err) },
+		ConfigureDNS:   fileConfig.DNS.Configure(out),
+		OnCleanupError: func(err error) { cleanupErr = err },
 	}
 	if *debug {
 		options.DebugWriter = out
@@ -455,7 +465,7 @@ func runSSLVPNConnect(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	sessionCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	sessionCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	setupCtx, cancel := context.WithTimeout(sessionCtx, *timeout)
 	defer cancel()
@@ -470,11 +480,8 @@ func runSSLVPNConnect(args []string, out io.Writer) error {
 	fmt.Fprintf(out, "Gateway: %s\n", backend.Gateway())
 	fmt.Fprintf(out, "Interface: %s\n", info.Interface)
 	printConfig(out, config)
-	if len(config.DNS) > 0 {
-		fmt.Fprintln(out, "\nDNS settings were not changed.")
-	}
 	fmt.Fprintln(out, "VPN tunnel is active. Press Ctrl-C to disconnect.")
-	return active.Run(sessionCtx)
+	return runWithStats(sessionCtx, active, out, fs, *stats)
 }
 
 func loadConfig(args []string) (appconfig.Config, string, error) {
@@ -511,7 +518,7 @@ func configPath(args []string) (string, error) {
 	if err != nil || path != "" {
 		return path, err
 	}
-	return defaultConfigPath()
+	return readConfigPath()
 }
 
 // optionValue reads a named option before flag parsing so configuration can
@@ -759,13 +766,20 @@ func printConfig(out io.Writer, cfg *network.Config) {
 			fmt.Fprintf(out, "  Gateway: %s\n", cfg.IPv6.Gateway)
 		}
 	}
-	if len(cfg.DNS) > 0 || len(cfg.Domains) > 0 {
-		fmt.Fprintln(out, "\nDNS:")
+	if len(cfg.DNS) > 0 || len(cfg.Domains) > 0 || len(cfg.SplitDNS) > 0 {
+		fmt.Fprintln(out, "\nGateway DNS:")
 		for _, addr := range cfg.DNS {
 			fmt.Fprintf(out, "  Server: %s\n", addr)
 		}
 		for _, domain := range cfg.Domains {
-			fmt.Fprintf(out, "  Domain: %s\n", domain)
+			fmt.Fprintf(out, "  Domain: %q\n", domain)
+		}
+		for _, rule := range cfg.SplitDNS {
+			servers := rule.Servers
+			if len(servers) == 0 {
+				servers = cfg.DNS
+			}
+			fmt.Fprintf(out, "  Split: %q via %v\n", rule.Domains, servers)
 		}
 	}
 	if len(cfg.Routes4) > 0 || len(cfg.Routes6) > 0 {

@@ -25,10 +25,11 @@ const (
 	maxSAMLResponseSize = 1 << 20
 )
 
-// SAMLCredentials are the EAP identity and temporary secret returned by the
-// FortiGate after browser authentication.
+// SAMLCredentials bind the browser callback to the UID sent to /saml_login.
+// Only the client-generated UID is used as the session's EAP identity.
 type SAMLCredentials struct {
 	Username string
+	UID      Secret
 	Token    Secret
 }
 
@@ -114,7 +115,11 @@ func (a *SAMLAuthenticator) Authenticate(ctx context.Context) (SAMLCredentials, 
 		a.OnCallbackListener(callbackURL)
 	}
 	callbackPort := listener.Addr().(*net.TCPAddr).Port
-	startURL, err := a.requestStartURL(ctx, loginURL, callbackPort)
+	uid, err := newSAMLUID()
+	if err != nil {
+		return SAMLCredentials{}, err
+	}
+	startURL, err := a.requestStartURL(ctx, loginURL, callbackPort, uid)
 	if err != nil {
 		return SAMLCredentials{}, err
 	}
@@ -124,6 +129,7 @@ func (a *SAMLAuthenticator) Authenticate(ctx context.Context) (SAMLCredentials, 
 
 	select {
 	case credentials := <-result:
+		credentials.UID = Secret(uid)
 		return credentials, nil
 	case err := <-serveResult:
 		if err == nil || errors.Is(err, http.ErrServerClosed) {
@@ -151,11 +157,7 @@ func (a *SAMLAuthenticator) loginURL() (string, error) {
 	}).String(), nil
 }
 
-func (a *SAMLAuthenticator) requestStartURL(ctx context.Context, loginURL string, callbackPort int) (string, error) {
-	uid, err := newSAMLUID()
-	if err != nil {
-		return "", err
-	}
+func (a *SAMLAuthenticator) requestStartURL(ctx context.Context, loginURL string, callbackPort int, uid string) (string, error) {
 	form := url.Values{
 		"UID":           {uid},
 		"REDIRECT_PORT": {strconv.Itoa(callbackPort)},

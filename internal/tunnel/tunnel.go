@@ -7,6 +7,10 @@ import (
 	"fmt"
 	"io"
 	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/Filippo125/fortivpn-go/internal/session"
 
 	"github.com/Filippo125/fortivpn-go/internal/tun"
 )
@@ -26,6 +30,19 @@ type Tunnel interface {
 	Close() error
 }
 
+// Counters track successfully forwarded IP packets, excluding transport headers.
+type Counters struct {
+	rxBytes, txBytes, rxPackets, txPackets atomic.Uint64
+}
+
+func (c *Counters) Stats() session.Stats {
+	return session.Stats{
+		SampledAt: time.Now(),
+		RXBytes:   c.rxBytes.Load(), TXBytes: c.txBytes.Load(),
+		RXPackets: c.rxPackets.Load(), TXPackets: c.txPackets.Load(),
+	}
+}
+
 // PacketEngine copies raw IPv4 and IPv6 packets between one operating-system
 // device and one FortiGate transport. It owns both ends for the duration of
 // Run, so cancellation always tears down the whole session rather than leaving
@@ -34,6 +51,7 @@ type PacketEngine struct {
 	Device     tun.Device
 	Tunnel     Tunnel
 	BufferSize int
+	Counters   *Counters
 }
 
 func (e PacketEngine) Run(ctx context.Context) error {
@@ -71,8 +89,8 @@ func (e PacketEngine) Run(ctx context.Context) error {
 	}
 	defer closeAll()
 
-	go func() { results <- copyDeviceToTunnel(childCtx, e.Device, e.Tunnel, bufferSize) }()
-	go func() { results <- copyTunnelToDevice(childCtx, e.Tunnel, e.Device, bufferSize) }()
+	go func() { results <- copyDeviceToTunnel(childCtx, e.Device, e.Tunnel, bufferSize, e.Counters) }()
+	go func() { results <- copyTunnelToDevice(childCtx, e.Tunnel, e.Device, bufferSize, e.Counters) }()
 
 	select {
 	case <-ctx.Done():
@@ -87,7 +105,7 @@ func (e PacketEngine) Run(ctx context.Context) error {
 	}
 }
 
-func copyDeviceToTunnel(ctx context.Context, device tun.Device, transport Tunnel, bufferSize int) error {
+func copyDeviceToTunnel(ctx context.Context, device tun.Device, transport Tunnel, bufferSize int, counters *Counters) error {
 	packet := make([]byte, bufferSize)
 	for {
 		n, err := device.Read(packet)
@@ -100,10 +118,14 @@ func copyDeviceToTunnel(ctx context.Context, device tun.Device, transport Tunnel
 		if err := transport.WritePacket(ctx, packet[:n]); err != nil {
 			return fmt.Errorf("write FortiGate tunnel: %w", err)
 		}
+		if counters != nil {
+			counters.txBytes.Add(uint64(n))
+			counters.txPackets.Add(1)
+		}
 	}
 }
 
-func copyTunnelToDevice(ctx context.Context, transport Tunnel, device tun.Device, bufferSize int) error {
+func copyTunnelToDevice(ctx context.Context, transport Tunnel, device tun.Device, bufferSize int, counters *Counters) error {
 	packet := make([]byte, bufferSize)
 	for {
 		n, err := transport.ReadPacket(ctx, packet)
@@ -119,6 +141,10 @@ func copyTunnelToDevice(ctx context.Context, transport Tunnel, device tun.Device
 		}
 		if written != n {
 			return fmt.Errorf("write %s: %w", device.Name(), io.ErrShortWrite)
+		}
+		if counters != nil {
+			counters.rxBytes.Add(uint64(n))
+			counters.rxPackets.Add(1)
 		}
 	}
 }

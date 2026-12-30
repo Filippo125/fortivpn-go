@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 
 	"github.com/Filippo125/fortivpn-go/internal/network"
 	"github.com/Filippo125/fortivpn-go/internal/session"
@@ -13,7 +14,8 @@ import (
 func text(m *vici.Message, key string) string   { v, _ := m.Get(key).(string); return v }
 func list(m *vici.Message, key string) []string { v, _ := m.Get(key).([]string); return v }
 
-func (b *Backend) info(name string, messages []*vici.Message) (session.Info, error) {
+func (s *connection) readState(messages []*vici.Message) (session.Info, error) {
+	b, name := s.backend, s.name
 	const maxNegotiatedRoutes = 32
 	for _, message := range messages {
 		sa, ok := message.Get(name).(*vici.Message)
@@ -56,6 +58,7 @@ func (b *Backend) info(name string, messages []*vici.Message) (session.Info, err
 		if !ok {
 			return session.Info{}, errors.New("no installed IPsec child SAs")
 		}
+		samples := make(map[string]session.Stats)
 		for i, proposed := range b.childSelectors() {
 			proposal := netip.MustParsePrefix(proposed)
 			found := false
@@ -66,6 +69,20 @@ func (b *Backend) info(name string, messages []*vici.Message) (session.Info, err
 				}
 				state := text(child, "state")
 				if state != "INSTALLED" && state != "REKEYING" && state != "REKEYED" {
+					continue
+				}
+				if samples != nil {
+					if sample, ok := childStats(child); ok {
+						samples[key] = sample
+					} else {
+						// Ignore the entire sample rather than losing the previous
+						// counters for one child and counting it twice next time.
+						samples = nil
+					}
+				}
+				// During a rekey, count both children but use the first
+				// matching SA for the negotiated route set as before.
+				if found {
 					continue
 				}
 				if text(child, "mode") != "TUNNEL" || text(child, "protocol") != "ESP" || text(child, "encap") != "yes" {
@@ -105,12 +122,13 @@ func (b *Backend) info(name string, messages []*vici.Message) (session.Info, err
 					}
 				}
 				found = true
-				break
 			}
 			if !found {
 				return session.Info{}, fmt.Errorf("IPsec child %d is not installed", i)
 			}
 		}
+		s.traffic.observe(samples)
+		readDNS(sa, cfg)
 		return session.Info{Gateway: b.options.Gateway.String(), Config: cfg}, nil
 	}
 	return session.Info{}, errors.New("no established IPsec session")
@@ -122,4 +140,44 @@ func appendRoute(routes []network.Route, r network.Route) []network.Route {
 		}
 	}
 	return append(routes, r)
+}
+
+// The patched VICI list-sas carries only the DNS attributes of this IKE_SA.
+// Addresses are binary. RFC 8598 domain names use DNS presentation format.
+func readDNS(sa *vici.Message, cfg *network.Config) {
+	for _, family := range []struct {
+		key  string
+		size int
+		ip   *network.IPConfig
+	}{
+		{"fortivpn-dns4", 4, cfg.IPv4}, {"fortivpn-dns6", 16, cfg.IPv6},
+	} {
+		if family.ip == nil {
+			continue
+		}
+		for _, value := range list(sa, family.key) {
+			if len(value) != family.size {
+				continue
+			}
+			if addr, ok := netip.AddrFromSlice([]byte(value)); ok && addr.IsGlobalUnicast() && !addr.Is4In6() && !slices.Contains(cfg.DNS, addr) {
+				cfg.DNS = append(cfg.DNS, addr)
+			}
+		}
+	}
+	for _, value := range list(sa, "fortivpn-suffix") {
+		cfg.Domains = append(cfg.Domains, network.DNSDomains(value)...)
+	}
+	// RFC 8598 section 2 limits INTERNAL_DNS_DOMAIN to split tunnels.
+	if cfg.HasDefaultRoute() {
+		return
+	}
+	var split network.DNSRule
+	for _, key := range []string{"fortivpn-domains", "fortivpn-split"} {
+		for _, value := range list(sa, key) {
+			split.Domains = append(split.Domains, network.DNSDomains(value)...)
+		}
+	}
+	if len(split.Domains) > 0 {
+		cfg.SplitDNS = []network.DNSRule{split}
+	}
 }

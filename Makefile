@@ -20,16 +20,19 @@ OPENSSL_PREFIX ?= $(shell brew --prefix openssl@3 2>/dev/null || true)
 
 PATCH_SCRIPT := $(ROOT_DIR)/scripts/patch-ipsec-macos.sh
 BUILD_SCRIPT := $(ROOT_DIR)/scripts/build-ipsec-macos.sh
+EMBED_SCRIPT := $(ROOT_DIR)/scripts/build-embedded-macos.sh
+EMBED_DAEMON := $(ROOT_DIR)/internal/ipsec/embedded/charon
 PATCHES := $(sort $(wildcard $(ROOT_DIR)/patches/strongswan/*.patch))
 GO_SOURCES := $(shell find $(ROOT_DIR)/cmd $(ROOT_DIR)/internal -type f -name '*.go' -print)
 
 .DEFAULT_GOAL := macos-ipsec
 
-.PHONY: help macos-ipsec check-macos-prerequisites test
+.PHONY: help macos-ipsec macos-ipsec-external check-macos-prerequisites test
 
 help:
 	@printf '%s\n' \
-	  'make macos-ipsec  Scarica, verifica, patcha e compila fortivpn + strongSwan per macOS' \
+	  'make macos-ipsec  Compila il client macOS con strongSwan incorporato' \
+	  'make macos-ipsec-external  Compila anche il runtime separato di laboratorio' \
 	  'make test         Esegue i test Go con il race detector' \
 	  '' \
 	  'Variabili opzionali:' \
@@ -38,13 +41,15 @@ help:
 	  '  RUNTIME_DIR=/percorso          Destinazione del runtime strongSwan' \
 	  '  FORTIVPN_BIN=/percorso/file    Destinazione del client Go'
 
-macos-ipsec: check-macos-prerequisites $(RUNTIME_STAMP) $(FORTIVPN_BIN)
-	@printf '\nBuild macOS completata:\n  client:  %s\n  runtime: %s\n' \
-	  '$(FORTIVPN_BIN)' '$(RUNTIME_DIR)'
+macos-ipsec: check-macos-prerequisites $(FORTIVPN_BIN) $(BUILD_ROOT)/THIRD-PARTY.txt
+	@printf '\nClient macOS con strongSwan incorporato: %s\n' '$(FORTIVPN_BIN)'
+
+macos-ipsec-external: macos-ipsec $(RUNTIME_STAMP)
+	@printf 'Runtime esterno: %s\n' '$(RUNTIME_DIR)'
 
 check-macos-prerequisites:
 	@[[ "$$(uname -s)" == Darwin ]] || { echo 'La build macOS richiede macOS.' >&2; exit 1; }
-	@for tool in curl shasum tar patch go make cc; do \
+	@for tool in curl shasum tar patch go make cc python3 codesign otool; do \
 	  command -v "$$tool" >/dev/null 2>&1 || { echo "Comando richiesto non trovato: $$tool" >&2; exit 1; }; \
 	done
 	@xcode-select -p >/dev/null 2>&1 || { echo 'Installare gli Apple Command Line Tools con: xcode-select --install' >&2; exit 1; }
@@ -55,6 +60,7 @@ check-macos-prerequisites:
 	  echo 'BUILD_ROOT può contenere solo lettere, numeri, _, ., / e -.' >&2; exit 1; \
 	}
 	@mkdir -p '$(BUILD_ROOT)'
+	@[[ "$$(go env GOARCH)" == "$$(uname -m | sed s/x86_64/amd64/)" ]] || { echo 'Build macOS nativa richiesta.' >&2; exit 1; }
 
 $(STRONGSWAN_ARCHIVE): | check-macos-prerequisites
 	@temporary='$@.download'; \
@@ -90,9 +96,27 @@ $(RUNTIME_STAMP): $(STRONGSWAN_PATCHED) $(BUILD_SCRIPT)
 	  '$(STRONGSWAN_SOURCE)' '$(RUNTIME_DIR)'
 	@touch '$@'
 
-$(FORTIVPN_BIN): go.mod go.sum $(GO_SOURCES) | check-macos-prerequisites
+$(BUILD_ROOT)/THIRD-PARTY.txt: $(STRONGSWAN_VERIFIED) $(OPENSSL_PREFIX)/LICENSE.txt Makefile
+	@{ \
+	  echo 'strongSwan $(STRONGSWAN_VERSION) - $(STRONGSWAN_URL)'; \
+	  echo 'Local changes: patches/strongswan and scripts/build-embedded-macos.sh'; \
+	  tar -xOf '$(STRONGSWAN_ARCHIVE)' strongswan-$(STRONGSWAN_VERSION)/LICENSE strongswan-$(STRONGSWAN_VERSION)/COPYING; \
+	  for file in des/des_crypter md4/md4_hasher; do \
+	    tar -xOf '$(STRONGSWAN_ARCHIVE)' "strongswan-$(STRONGSWAN_VERSION)/src/libstrongswan/plugins/$$file.c" | sed -n '1,/^ \*\//p'; \
+	  done; \
+	  echo 'OpenSSL - https://openssl-library.org/source/'; \
+	  grep 'define OPENSSL_VERSION_TEXT' '$(OPENSSL_PREFIX)/include/openssl/opensslv.h'; \
+	  cat '$(OPENSSL_PREFIX)/LICENSE.txt'; \
+	} > '$@.tmp'
+	@mv '$@.tmp' '$@'
+
+$(EMBED_DAEMON): $(STRONGSWAN_ARCHIVE) $(PATCH_SCRIPT) $(PATCHES) $(EMBED_SCRIPT) $(OPENSSL_PREFIX)/lib/libcrypto.a | check-macos-prerequisites
+	@[[ "$$(shasum -a 256 '$<' | awk '{print $$1}')" == '$(STRONGSWAN_SHA256)' ]] || { echo 'SHA-256 strongSwan non valido.' >&2; exit 1; }
+	@OPENSSL_PREFIX='$(OPENSSL_PREFIX)' '$(EMBED_SCRIPT)' '$<' '$@'
+
+$(FORTIVPN_BIN): go.mod go.sum $(GO_SOURCES) $(EMBED_DAEMON) Makefile | check-macos-prerequisites
 	@mkdir -p '$(@D)'
-	@go build -trimpath -o '$@' ./cmd/fortivpn
+	@CGO_ENABLED=1 go build -trimpath -tags fortivpn_embedded -ldflags="-s -w" -o '$@' ./cmd/fortivpn
 
 test:
 	@go test -race ./...

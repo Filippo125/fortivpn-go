@@ -20,6 +20,7 @@ import (
 // Options are SSL-VPN-specific; Authenticator intentionally remains outside the
 // protocol-neutral session contract. Callbacks run synchronously during setup.
 type Options struct {
+	ConfigureDNS    session.ConfigureDNS
 	Client          fortinet.ClientOptions
 	Authenticator   auth.Authenticator
 	IPMode          network.IPMode
@@ -29,6 +30,7 @@ type Options struct {
 }
 
 type Backend struct {
+	configureDNS    session.ConfigureDNS
 	gateway         string
 	allocate        func(context.Context) (*network.Config, error)
 	openTunnel      func(context.Context, fortinet.Tunnel2Options) (tunnel.Tunnel, error)
@@ -55,7 +57,8 @@ func New(options Options) (*Backend, error) {
 		mode = network.IPModeAuto
 	}
 	return &Backend{
-		gateway: client.Gateway(),
+		gateway:      client.Gateway(),
+		configureDNS: options.ConfigureDNS,
 		allocate: func(ctx context.Context) (*network.Config, error) {
 			result, err := options.Authenticator.Authenticate(ctx, client)
 			if result != nil {
@@ -89,7 +92,7 @@ func (b *Backend) Probe(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	transport, err := b.openTunnel(ctx, fortinet.Tunnel2Options{DNS: config.DNS})
+	transport, err := b.openTunnel(ctx, fortinet.Tunnel2Options{DNS: config.AllDNS()})
 	if err != nil {
 		return err
 	}
@@ -105,7 +108,7 @@ func (b *Backend) Connect(ctx context.Context) (_ session.Session, err error) {
 	if !hasTunnelMethod(config, network.TunnelMethod("tun")) {
 		return nil, fmt.Errorf("gateway does not offer the TUN transport (offers: %s)", tunnelMethods(config))
 	}
-	transport, err := b.openTunnel(ctx, fortinet.Tunnel2Options{DNS: config.DNS})
+	transport, err := b.openTunnel(ctx, fortinet.Tunnel2Options{DNS: config.AllDNS()})
 	if err != nil {
 		return nil, err
 	}
@@ -135,24 +138,39 @@ func (b *Backend) Connect(ctx context.Context) (_ session.Session, err error) {
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
+	if b.configureDNS != nil {
+		managed.restoreDNS, err = b.configureDNS(config)
+		if err != nil {
+			return nil, err
+		}
+		if err = ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
 	s.info.Interface = device.Name()
 	return s, nil
 }
 
 type connection struct {
 	info      session.Info
+	counters  tunnel.Counters
 	transport tunnel.Tunnel
 	device    *routeCleanupDevice
 	once      sync.Once
 	closeErr  error
 }
 
-func (s *connection) Info() session.Info { return s.info }
+func (s *connection) Stats() session.Stats { return s.counters.Stats() }
+func (s *connection) Info() session.Info   { return s.info }
 func (s *connection) Run(ctx context.Context) error {
 	defer s.Close()
 	// PacketEngine owns closure while running. The transport wrapper funnels
 	// those calls through the session's single teardown owner.
-	return (tunnel.PacketEngine{Device: s.device, Tunnel: &sessionTransport{Tunnel: s.transport, close: s.Close}}).Run(ctx)
+	return (tunnel.PacketEngine{
+		Device:   s.device,
+		Tunnel:   &sessionTransport{Tunnel: s.transport, close: s.Close},
+		Counters: &s.counters,
+	}).Run(ctx)
 }
 func (s *connection) Close() error {
 	s.once.Do(func() {

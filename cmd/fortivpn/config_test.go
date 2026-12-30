@@ -33,6 +33,8 @@ func TestConfigAddInstanceWritesAllExplicitOptions(t *testing.T) {
 		"--saml-port", "20443",
 		"--ike-proposals", "aes256-sha256-prfsha256-modp2048,aes128-sha256-modp2048",
 		"--esp-proposals", "aes256-sha256-modp2048",
+		"--ike-lifetime", "86400",
+		"--esp-lifetime", "43200",
 		"--socket", "/private/runtime/charon.vici",
 		"--saml=false",
 		"--ip-mode", "dual",
@@ -49,6 +51,9 @@ func TestConfigAddInstanceWritesAllExplicitOptions(t *testing.T) {
 	cfg, err := appconfig.Load(path, "company/production")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cfg.IKELifetime != 86400 || cfg.ESPLifetime != 43200 {
+		t.Fatalf("lifetimes = %d, %d", cfg.IKELifetime, cfg.ESPLifetime)
 	}
 	if len(cfg.IKEProposals) != 2 || cfg.IKEProposals[0] != "aes256-sha256-prfsha256-modp2048" || len(cfg.ESPProposals) != 1 || cfg.ESPProposals[0] != "aes256-sha256-modp2048" {
 		t.Fatalf("proposals not persisted: %#v", cfg)

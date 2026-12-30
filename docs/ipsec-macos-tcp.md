@@ -1,24 +1,40 @@
-# IPsec TCP e runtime macOS nativo
+# IPsec con strongSwan incorporato su macOS
 
-Runtime, CLI e configurazione devono risiedere in una cartella privata esclusa
-da Git. Password e PSK del profilo di laboratorio vanno salvate nel file di
-configurazione con permessi `0600`. Lo script richiede esplicitamente runtime,
-client, configurazione e selettore dell'istanza, senza valori ambientali
-predefiniti:
+## Connessione
+
+Il client macOS compilato con `make macos-ipsec` include il daemon, i plugin
+e libcrypto. Sul Mac di destinazione bastano il binario `fortivpn`, il profilo
+e, per SAML, il browser di sistema. I privilegi amministrativi servono per
+creare utun e gestire le rotte. Salva la configurazione con permessi `0600`.
+
+Per avviare il profilo IPsec ometti `socket` dal file YAML o JSON.
 
 ```sh
-sudo /path/to/fortivpn-go/scripts/run-ipsec-macos.sh \
-  /private/runtime /private/fortivpn /private/config.yaml company/macos-lab
+sudo ./.local/ipsec/fortivpn connect company/office --config "$HOME/.config/fortivpn/config.yaml"
 ```
 
-I percorsi riportati sotto sono placeholder e devono essere sostituiti con
-directory private locali.
+Per ignorare un percorso VICI già salvato, aggiungi `--socket=` al comando.
+Un percorso esplicito seleziona invece un daemon esterno, che il client lascia
+in esecuzione. Il trasporto UDP e quello TCP usano lo stesso runtime.
 
-Stato del 2026-09-19: adattatore Go e runtime strongSwan compilati nativamente
-su macOS arm64. Test Go con race detector superati. Il collaudo nativo sul
-gateway di laboratorio ha verificato TCP/4500, utun, route e traffico IPv4/IPv6.
+Il client crea una directory privata in `/private/tmp` (0700), estrae
+`charon` e genera la configurazione senza credenziali. Il processo figlio
+usa quella directory per il PID e un socket VICI privato (0600).
+Prima di aprire il browser per SAML, il client verifica che VICI risponda
+e che il daemon sia dedicato. Con sudo il browser viene aperto come utente
+della sessione. Il timeout di avvio è di 30 secondi al massimo, entro
+il timeout di connessione.
 
-## Architettura
+Con Ctrl-C, SIGTERM, SIGHUP, scadenza di `--duration` o errore di connessione,
+il client chiude prima la sessione VPN. Poi termina il proprio daemon,
+attende fino a cinque secondi prima di forzarne l'arresto e rimuove la
+directory privata. SIGKILL al client impedisce la pulizia e può lasciare
+un processo o una directory da controllare manualmente.
+
+## Architettura del trasporto TCP
+
+Il collaudo del 2026-09-19 su macOS arm64 ha verificato il runtime esterno con
+TCP/4500, utun, rotte e traffico IPv4/IPv6 sul gateway di laboratorio.
 
 ```text
 applicazioni → utun → strongSwan kernel-libipsec (ESP cifrato)
@@ -46,10 +62,13 @@ implementazione di tutte le estensioni RFC 9329 (MOBIKE/redirect/TLS esclusi).
 
 ## Build macOS
 
-Prerequisiti: Go, Command Line Tools Apple e OpenSSL 3. La build usa Homebrew
-solo per individuare OpenSSL, non installa pacchetti o servizi. Il `Makefile`
-scarica ed estrae strongSwan **5.9.14** in una destinazione privata. Il runtime
-è una build locale, non un bundle autonomo firmato/notarizzato.
+La compilazione richiede Go, Command Line Tools Apple, Python 3 e OpenSSL 3
+con archivio statico `libcrypto.a`. Homebrew serve solo al rilevamento
+automatico di OpenSSL. Il `Makefile` verifica strongSwan **5.9.14** e applica
+le patch macOS in una directory temporanea. La build monolitica usa i plugin
+MD4 e DES di strongSwan per EAP-MSCHAPv2, senza il provider legacy esterno.
+Lo script firma il daemon ad hoc e verifica le librerie con `otool`.
+La build locale non è notarizzata.
 
 Archivio upstream: `https://download.strongswan.org/strongswan-5.9.14.tar.bz2`.
 SHA-256 verificato per la build:
@@ -62,9 +81,11 @@ applica le patch macOS, compila strongSwan e infine compila il client Go:
 make macos-ipsec
 ```
 
-Per impostazione predefinita gli artefatti vengono creati in `.local/ipsec`:
-il client è `.local/ipsec/fortivpn` e il runtime è `.local/ipsec/runtime`.
-La directory privata può essere cambiata, senza includere spazi nel percorso:
+Il client è `.local/ipsec/fortivpn`. Le licenze sono in `.local/ipsec/THIRD-PARTY.txt`.
+Go include l'artefatto generato `internal/ipsec/embedded/charon` tramite
+`go:embed` e il tag `fortivpn_embedded`. Un normale `go build` resta adatto
+alla modalità con daemon esterno. Per cambiare la directory di output usa
+un percorso privo di spazi e metacaratteri.
 
 ```sh
 make macos-ipsec BUILD_ROOT=/percorso/privato/ipsec
@@ -77,12 +98,29 @@ altrove, specificare il prefisso:
 make macos-ipsec OPENSSL_PREFIX=/percorso/openssl@3
 ```
 
-La build abilita ESP userspace, kernel-pfroute, VICI, socket-default, KDF,
-OpenSSL ed EAP. Disabilita tutti i plugin predefiniti non esplicitamente scelti.
-La configurazione generata usa il socket VICI `/percorso/runtime/run/charon.vici`.
-L'intero percorso runtime deve essere privo di spazi o metacaratteri.
+## Verifica locale
 
-## Prova nativa nel laboratorio
+I test standard verificano avvio, permessi, timeout e arresto con un processo
+di prova. Con il tag della build macOS si esegue anche il vero `charon --version`.
+
+```sh
+go test -race -tags fortivpn_embedded ./...
+```
+
+Per collaudare il daemon reale senza collegarsi a un gateway, il test seguente
+crea una utun temporanea, verifica i plugin via VICI e carica e rimuove un
+profilo senza credenziali. Eseguilo con le porte UDP 15000 e 4500 libere.
+
+```sh
+go test -c -tags fortivpn_embedded -o .local/ipsec/embedded.test ./internal/ipsec
+sudo env FORTIVPN_TEST_EMBEDDED=1 .local/ipsec/embedded.test -test.run '^TestEmbeddedCharonVICI$' -test.v
+```
+
+## Runtime esterno di laboratorio
+
+Il target `make macos-ipsec-external` prepara anche la precedente installazione
+separata in `.local/ipsec/runtime` per lo script di prova di 60 secondi.
+Il socket del runtime esterno è `/percorso/runtime/run/charon.vici`.
 
 Generare credenziali dedicate e salvarle fuori dal repository con permessi
 `0600`. Usare percorsi privati scelti localmente; nessuna credenziale o
@@ -161,8 +199,9 @@ di ingresso, mantenendone le sorgenti ristrette. Il profilo `ipsec-lab` usa
 La SSL-VPN continua a occupare TCP/443. Non è stato modificato il suo endpoint.
 
 Restano aperti: collaudo macOS Intel, prestazioni, soak test, sleep/wake,
-packaging e gestione del servizio privilegiato. DNS,
-autenticazione a certificati e TCP con TLS non sono implementati. Il flusso
+packaging e gestione del servizio privilegiato. Il client gestisce i
+[DNS su macOS](../README.md#macos-dns-for-ipsec-and-ssl-vpn) sia con UDP sia
+con TCP. Autenticazione a certificati e TCP con TLS non sono implementati. Il flusso
 SAML/MFA con browser esterno è disponibile in forma sperimentale, ma deve ancora
 essere collaudato end-to-end sul gateway.
 

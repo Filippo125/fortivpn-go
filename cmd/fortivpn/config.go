@@ -23,7 +23,9 @@ Instance options:
   --psk <psk>            IPsec pre-shared key (visible in process arguments)
   --ike-proposals LIST  IKE proposals, comma-separated strongSwan syntax
   --esp-proposals LIST  ESP proposals, comma-separated strongSwan syntax
-  --remote-id <id>       IPsec gateway identity
+  --ike-lifetime SEC     Phase 1 (IKE) lifetime in seconds
+  --esp-lifetime SEC     Phase 2 (ESP) lifetime in seconds
+  --remote-id <id>       IPsec gateway identity or %gateway for its IPv4 address
   --transport <mode>     IPsec transport: udp or tcp
   --tcp-port <port>      IPsec TCP port
   --saml-port <port>     IPsec SAML HTTPS port
@@ -37,7 +39,7 @@ Instance options:
 
 func runConfig(args []string, out io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprint(out, addInstanceUsage)
+		io.WriteString(out, addInstanceUsage)
 		return nil
 	}
 	if args[0] != "add-instance" {
@@ -60,6 +62,8 @@ func runAddInstance(args []string, out io.Writer) error {
 	psk := fs.String("psk", "", "")
 	ikeProposals := fs.String("ike-proposals", "", "")
 	espProposals := fs.String("esp-proposals", "", "")
+	ikeLifetime := lifetimeFlag(fs, "ike-lifetime", 0)
+	espLifetime := lifetimeFlag(fs, "esp-lifetime", 0)
 	remoteID := fs.String("remote-id", "", "")
 	transport := fs.String("transport", "", "")
 	tcpPort := fs.Int("tcp-port", 0, "")
@@ -113,6 +117,14 @@ func runAddInstance(args []string, out io.Writer) error {
 	}
 	if flagWasSet(fs, "esp-proposals") {
 		instance.ESPProposals = splitProposals(*espProposals)
+	}
+	if flagWasSet(fs, "ike-lifetime") {
+		value := appconfig.Lifetime(*ikeLifetime)
+		instance.IKELifetime = &value
+	}
+	if flagWasSet(fs, "esp-lifetime") {
+		value := appconfig.Lifetime(*espLifetime)
+		instance.ESPLifetime = &value
 	}
 	if flagWasSet(fs, "remote-id") {
 		instance.RemoteID = remoteID

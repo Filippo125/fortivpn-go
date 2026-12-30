@@ -8,10 +8,9 @@ Il primo backend Go è implementato in `internal/ipsec`. Il comando utente
 istanze senza `protocol` continuano a usare SSL-VPN.
 
 Il prototipo Linux ha superato autenticazione PSK + EAP-MSCHAPv2, allocazione
-IPv4/IPv6, NAT-T e traffico verso il FortiGate di laboratorio. macOS nativo
-rimane da provare: l'installazione di strongSwan e l'esecuzione tramite sudo
-sul Mac non sono state autorizzate; i test sono avvenuti nel container Linux
-su OrbStack. La compilazione per macOS non prova l'interoperabilità nativa.
+IPv4/IPv6, NAT-T e traffico verso il FortiGate di laboratorio. Su macOS
+la [build con strongSwan incorporato](ipsec-macos-tcp.md) avvia un daemon
+privato per connessione e lo termina alla disconnessione.
 
 ## Scelta del backend
 
@@ -32,22 +31,27 @@ un daemon `charon` dedicato tramite socket Unix. Non implementa IKE o ESP.
   Usare una sola sessione per daemon. Non collegarlo a un servizio strongSwan
   condiviso con altre VPN o gestito da altri processi.
 - I plugin `resolve`, `osx-attr` e `updown` devono essere disabilitati: il
-  preflight li controlla e rifiuta il daemon se presenti. Non viene integrato
-  il DNS nel sistema e non vengono eseguiti script up/down.
+  preflight li controlla e rifiuta il daemon se presenti. Su macOS il client
+  Go gestisce i [resolver temporanei](../README.md#macos-dns-for-ipsec-and-ssl-vpn).
+  La patch `0006-ikev2-dns-vici.patch` richiede i DNS per le famiglie negoziate
+  e pubblica gli attributi della singola SA in `list-sas`. Per i full tunnel
+  ignora `INTERNAL_DNS_DOMAIN` come previsto dalla
+  [RFC 8598, sezione 2](https://www.rfc-editor.org/rfc/rfc8598.html#section-2).
+  Se il gateway non comunica i domini split, impostare `dns.domains` nel profilo.
 - Il profilo richiede gateway IPv4, identità remota esplicita, EAP-MSCHAPv2,
   NAT-T e traffic selector restituiti dal gateway. TCP richiede
   `--transport tcp` e il runtime userspace dedicato; nessun fallback SSL-VPN.
 - Il flusso SAML IPsec con browser esterno esegue il bootstrap FortiGate con
-  `UID` e porta di callback. Il callback restituisce il nome utente e il token
-  temporaneo, usati rispettivamente come identità e segreto EAP-MSCHAPv2. Non
-  è ancora validato end-to-end nel laboratorio; MFA dipende dal flusso dell'IdP.
+  `UID` e porta di callback. Lo stesso UID viene riutilizzato come identità
+  EAP e come proprietario del segreto EAP in VICI. Il callback restituisce
+  `username` per l'identità IKE locale e `tokenid` per il segreto EAP temporaneo.
+  La verifica end-to-end nel laboratorio resta da completare. MFA dipende dall'IdP.
   Certificati, IPv6 come trasporto esterno e riconnessione automatica non sono
   implementati.
 
 strongSwan è distribuito sotto GPL-2.0-or-later; govici usa MIT. Il laboratorio
 installa strongSwan dai pacchetti Alpine e comunica con il processo separato.
-Distribuzione e gestione privilegi su macOS restano da definire prima di un
-rilascio multipiattaforma.
+La build macOS incorpora il processo e richiede sudo per creare utun e rotte.
 
 ## Uso
 
@@ -93,8 +97,12 @@ Per una porta SAML separata aggiungere `saml_port: 1001`. Il client invia un
 `POST` a `https://gateway:porta/saml_login?` indicando `UID` e
 `REDIRECT_PORT`, quindi apre nel browser l'URL SAML restituito dal FortiGate.
 Al termine FortiGate richiama
-`http://127.0.0.1:8020/?username=...&tokenid=...`. Il timeout predefinito
-diventa cinque minuti quando SAML è attivo.
+`http://127.0.0.1:8020/?username=...&tokenid=...`. L'UID è generato per
+ogni tentativo e non viene accettato dal callback. Il timeout predefinito
+diventa cinque minuti quando SAML è attivo. Il comportamento segue le
+[note di interoperabilità con strongSwan](https://github.com/quincampoix/fortigate-saml-vpn/blob/main/docs/protocol.md).
+[Fortinet descrive l'uso dell'UID in EAP](https://community.fortinet.com/fortigate-3/fortigate-displays-forticlient-uid-or-fails-ipsec-saml-ikev2-authentication-with-microsoft-entra-id-185956)
+e le verifiche lato gateway sulle associazioni degli utenti e dei gruppi SAML.
 
 La modalità usa esclusivamente il browser esterno e richiede FortiOS 7.6.1 o
 successivo. La condivisione della porta dipende dalla versione e dalla
@@ -106,7 +114,9 @@ non attendibili è disponibile `--saml-insecure`; non usarlo in produzione.
 fortivpn connect ipsec-lab --config /percorso/privato/fortivpn.yaml
 ```
 
-`--socket` sceglie il socket VICI (default `/var/run/charon.vici`). `--timeout`
+`--socket` seleziona un daemon esterno. Se omesso, la build macOS con
+strongSwan incorporato gestisce il socket privato e le altre build usano
+`/var/run/charon.vici`. `--socket=` annulla un percorso salvato. `--timeout`
 limita il setup (default 30s). `--duration 30s` disconnette automaticamente
 30 secondi dopo il setup; altrimenti la sessione dura fino a Ctrl-C/SIGTERM.
 
@@ -126,6 +136,59 @@ questo margine consente le transizioni durante un rekey. Non è un meccanismo di
 reconnect. SIGKILL, crash del daemon o perdita del socket durante il cleanup
 richiedono la verifica manuale dello stato: usare il container dedicato per
 le prove e distruggerlo al termine.
+
+## Diagnosi di una negoziazione fallita
+
+Il nome DNS del gateway HTTPS può differire dall'identità IKE del FortiGate.
+Se il FortiGate usa come IDr il proprio indirizzo IPv4 pubblico, puoi
+impostare `remote_id: "%gateway"` o passare `--remote-id '%gateway'`.
+Il client usa lo stesso IPv4 scelto per il tunnel per associare la PSK
+e verificare l'identità remota. La verifica HTTPS di SAML continua a
+usare il nome originale. Un ID esplicito diverso rimane invariato.
+
+Quando strongSwan non trova una PSK associata, il client può mostrare
+l'IDr ricevuto se è un IP o un nome DNS valido. Il valore è ancora
+**non autenticato**. Verificalo con l'amministratore del FortiGate prima
+di configurarlo. Il client non adotta automaticamente l'IDr ricevuto.
+
+Il comando VICI `initiate` può fallire già durante IKE o EAP anche se
+il messaggio finale cita `CHILD_SA`. Il client legge gli eventi
+`control-log` della singola richiesta e, in caso di errore, riporta
+la fase riconosciuta e una descrizione predefinita. I messaggi grezzi
+possono contenere identità e dati del server e non vengono stampati.
+
+| Indicazione | Verifica |
+| --- | --- |
+| `IKE_SA_INIT` con `NO_PROPOSAL_CHOSEN` | Confrontare le proposte IKE e i gruppi DH con la fase 1 del FortiGate. |
+| `IKE_AUTH` con errore di identità o `no PSK for the presented identities` | Verificare che `remote_id` corrisponda all'identità IKE configurata sul FortiGate. Il nome DNS usato per SAML può essere diverso. |
+| `AUTHENTICATION_FAILED` o errore EAP | Correlare il tentativo con i log di autenticazione del gateway. Il callback SAML da solo non conferma il successo di EAP. |
+| `TS_UNACCEPTABLE` | Confrontare i selettori di traffico e le famiglie IP richieste con la fase 2. |
+
+Se compare solo `last exchange`, la fase è l'ultima osservata. Per la causa
+specifica servono i log del FortiGate relativi allo stesso tentativo.
+
+## Durata e rinnovo delle chiavi
+
+`ike_lifetime` (fase 1, IKE SA) ed `esp_lifetime` (fase 2, ogni CHILD_SA
+IPv4 o IPv6) impostano la durata massima locale delle chiavi in secondi
+interi, da 2 a 4294967295. La durata della sessione VPN resta indipendente.
+Ogni campo segue la precedenza CLI, istanza, gruppo, `globals`.
+
+| Campo | Valore di esempio | Parametri inviati a strongSwan |
+| --- | ---: | --- |
+| `ike_lifetime` | 86400 | `rekey_time=77760s`, `over_time=8640s`, `rand_time=0s` |
+| `esp_lifetime` | 43200 | `rekey_time=38880s`, `life_time=43200s` |
+
+Il client riserva al rinnovo il 10% della durata, arrotondato per difetto
+con un minimo di un secondo. Per IKE disattiva la variazione casuale del
+tempo di rinnovo perché charon calcola la scadenza sommando `over_time`
+al momento del rinnovo. Per ESP strongSwan può anticipare il rinnovo in
+modo casuale mantenendo la scadenza fissata da `life_time`.
+
+Se ometti `ike_lifetime`, il client mantiene `rekey_time=14400s` e lascia
+il margine e la variazione casuale a strongSwan. Se ometti `esp_lifetime`,
+mantiene `rekey_time=3000s` e `life_time=3600s`. Per i dettagli vedi
+[IKE and IPsec SA Renewal](https://docs.strongswan.org/docs/latest/config/rekeying.html).
 
 ## Test riproducibili
 

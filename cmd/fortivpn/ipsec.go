@@ -10,16 +10,19 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	appconfig "github.com/Filippo125/fortivpn-go/internal/config"
 	"github.com/Filippo125/fortivpn-go/internal/ipsec"
+	"github.com/Filippo125/fortivpn-go/internal/ipsec/embedded"
+	"github.com/Filippo125/fortivpn-go/internal/ipsec/lifetime"
 	"github.com/Filippo125/fortivpn-go/internal/network"
 )
 
-const ipsecUsage = `Experimental IKEv2 PSK/EAP client (dedicated strongSwan daemon required).
+const ipsecUsage = `Experimental IKEv2 PSK/EAP client.
 Usage: fortivpn ipsec connect [gateway] --remote-id ID [options]
   --config PATH        JSON or YAML configuration file
   --instance SELECTOR  Instance in group/instance form
@@ -27,18 +30,24 @@ Usage: fortivpn ipsec connect [gateway] --remote-id ID [options]
   --password PASSWORD  EAP password (defaults to config; visible in process arguments)
   --password-stdin     Read the EAP password from standard input
   --psk PSK            Pre-shared key (defaults to config; visible in process arguments)
+  --ike-lifetime SEC   Phase 1 (IKE) lifetime in seconds
+  --esp-lifetime SEC   Phase 2 (ESP) lifetime in seconds
   --credentials FILE   Legacy mode-0600 IPsec credentials JSON
+  --remote-id ID       Expected IKE identity, or %gateway for the gateway IPv4 address
   --transport MODE     udp or experimental tcp (default udp)
   --tcp-port PORT      Remote TCP port (default 4500 with TCP)
   --saml[=BOOL]        Authenticate with SAML through the browser
   --saml-port PORT     SAML HTTPS port (default TCP port with TCP, otherwise 1001)
   --saml-insecure      Skip SAML gateway certificate verification (testing only)
-  --browser BROWSER    SAML browser (default chrome; use default for system browser)
-  --socket PATH        Local VICI socket (default /var/run/charon.vici)
+  --browser BROWSER    SAML browser (system browser in bundled macOS builds)
+  --socket PATH        Use an existing dedicated strongSwan VICI socket
+                       --socket= clears a configured path and restores automatic mode
   --ip-mode MODE       ipv4 or dual (default ipv4)
   --timeout DURATION   Setup deadline (default 30s, or 5m with SAML)
   --duration DURATION  Disconnect after this interval (default until Ctrl-C)
-The selected configuration supplies gateway, credentials and IPsec connection defaults.
+` + statsHelp + `The selected configuration supplies gateway, credentials and IPsec connection defaults.
+With no socket, bundled macOS builds manage charon automatically (sudo required).
+Other builds use /var/run/charon.vici.
 Routes are obtained from the traffic selectors negotiated with the gateway.
 The daemon owns routes and addresses. Disable resolve, osx-attr and updown plugins.
 The SSL-VPN port, realm and insecure settings do not apply to IPsec.
@@ -49,15 +58,34 @@ type legacyRouteFlags []string
 func (r *legacyRouteFlags) String() string         { return strings.Join(*r, ",") }
 func (r *legacyRouteFlags) Set(value string) error { *r = append(*r, value); return nil }
 
-func runIPsec(args []string, out io.Writer) error {
+func lifetimeFlag(fs *flag.FlagSet, name string, seconds int) *int {
+	fs.Func(name, "", func(value string) error {
+		n, err := strconv.Atoi(value)
+		if err != nil {
+			return errors.New("expected an integer number of seconds")
+		}
+		if err := lifetime.Validate(n); err != nil {
+			return err
+		}
+		seconds = n
+		return nil
+	})
+	return &seconds
+}
+
+func runIPsec(args []string, out io.Writer) (err error) {
 	if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Fprint(out, ipsecUsage)
+		io.WriteString(out, ipsecUsage)
 		return nil
 	}
 	if len(args) == 0 || args[0] != "connect" {
 		return errors.New(ipsecUsage)
 	}
 	connectArgs := args[1:]
+	if len(connectArgs) == 1 && isHelpFlag(connectArgs[0]) {
+		io.WriteString(out, ipsecUsage)
+		return nil
+	}
 	fileConfig, configPath, err := loadConfig(connectArgs)
 	if err != nil {
 		return err
@@ -73,17 +101,24 @@ func runIPsec(args []string, out io.Writer) error {
 	psk := fs.String("psk", fileConfig.PSK, "")
 	ikeProposals := fs.String("ike-proposals", strings.Join(fileConfig.IKEProposals, ","), "")
 	espProposals := fs.String("esp-proposals", strings.Join(fileConfig.ESPProposals, ","), "")
+	ikeLifetime := lifetimeFlag(fs, "ike-lifetime", fileConfig.IKELifetime)
+	espLifetime := lifetimeFlag(fs, "esp-lifetime", fileConfig.ESPLifetime)
 	remoteID := fs.String("remote-id", fileConfig.RemoteID, "")
-	socket := fs.String("socket", defaultString(fileConfig.Socket, "/var/run/charon.vici"), "")
+	socket := fs.String("socket", fileConfig.Socket, "")
 	transport := fs.String("transport", defaultString(fileConfig.Transport, "udp"), "")
 	tcpPort := fs.Uint("tcp-port", uint(fileConfig.TCPPort), "")
 	saml := fs.Bool("saml", fileConfig.SAML, "")
 	samlPort := fs.Uint("saml-port", uint(fileConfig.SAMLPort), "")
 	samlInsecure := fs.Bool("saml-insecure", false, "")
-	browser := fs.String("browser", defaultString(fileConfig.Browser, "chrome"), "")
+	defaultBrowser := "chrome"
+	if embedded.Available() {
+		defaultBrowser = "default"
+	}
+	browser := fs.String("browser", defaultString(fileConfig.Browser, defaultBrowser), "")
 	mode := fs.String("ip-mode", defaultString(fileConfig.IPMode, "ipv4"), "")
 	timeout := fs.Duration("timeout", defaultDuration(fileConfig.Timeout, 30*time.Second), "")
 	duration := fs.Duration("duration", 0, "")
+	stats := fs.Bool("stats", true, "")
 	var legacyRoutes legacyRouteFlags
 	fs.Var(&legacyRoutes, "route", "")
 	var gateway string
@@ -93,7 +128,7 @@ func runIPsec(args []string, out io.Writer) error {
 	}
 	if err := fs.Parse(connectArgs); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			fmt.Fprint(out, ipsecUsage)
+			io.WriteString(out, ipsecUsage)
 			return nil
 		}
 		return err
@@ -174,11 +209,39 @@ func runIPsec(args []string, out io.Writer) error {
 	}
 	*transport = transportValue
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	setup, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
+	bundled := *socket == "" && embedded.Available()
+	if bundled {
+		fmt.Fprintln(out, "Starting embedded strongSwan...")
+		daemon, startErr := embedded.Start(setup)
+		if startErr != nil {
+			return fmt.Errorf("start embedded strongSwan: %w", startErr)
+		}
+		// Registered before active.Close so the session can still use VICI
+		// during teardown. The setup deadline does not own the daemon.
+		defer func() { err = errors.Join(err, daemon.Close()) }()
+		*socket = daemon.Socket
+		go func() {
+			select {
+			case <-daemon.Done():
+				stop()
+			case <-ctx.Done():
+			}
+		}()
+	} else if *socket == "" {
+		*socket = "/var/run/charon.vici"
+	}
+	var samlUID ipsec.Secret
 	if *saml {
+		if err := ipsec.CheckDaemon(setup, *socket, *transport); err != nil {
+			if !bundled && embedded.Available() && errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("%w (omit socket or pass --socket= to use embedded strongSwan)", err)
+			}
+			return err
+		}
 		port := ipsecSAMLPort(*transport, uint16(*tcpPort), uint16(*samlPort))
 		authenticator := &ipsec.SAMLAuthenticator{
 			Gateway:            gateway,
@@ -193,6 +256,7 @@ func runIPsec(args []string, out io.Writer) error {
 			return authErr
 		}
 		*username = credentials.Username
+		samlUID = credentials.UID
 		passwordValue = string(credentials.Token)
 	}
 	gatewayAddress, err := resolveIPsecGateway(setup, gateway)
@@ -200,15 +264,19 @@ func runIPsec(args []string, out io.Writer) error {
 		return err
 	}
 	opts := ipsec.Options{
+		ConfigureDNS: fileConfig.DNS.Configure(out),
 		IKEProposals: splitProposals(*ikeProposals),
 		ESPProposals: splitProposals(*espProposals),
+		IKELifetime:  *ikeLifetime,
+		ESPLifetime:  *espLifetime,
 		Gateway:      gatewayAddress,
 		Username:     *username,
+		SAMLUID:      samlUID,
 		Password:     ipsec.Secret(passwordValue),
 		PSK:          ipsec.Secret(*psk),
 		Transport:    *transport,
 		TCPPort:      uint16(*tcpPort),
-		RemoteID:     *remoteID,
+		RemoteID:     ipsecRemoteID(*remoteID, gatewayAddress),
 		SocketPath:   *socket,
 		IPMode:       ipMode,
 	}
@@ -234,13 +302,23 @@ func runIPsec(args []string, out io.Writer) error {
 		fmt.Fprintln(out, "Transport: UDP / NAT-T")
 	}
 	printConfig(out, info.Config)
-	fmt.Fprintln(out, "IPsec active. Charon owns addresses and negotiated routes; DNS integration is disabled in the lab daemon.")
+	fmt.Fprintln(out, "IPsec active. Charon owns addresses and negotiated routes.")
+	runCtx := ctx
 	if *duration > 0 {
 		var done context.CancelFunc
-		ctx, done = context.WithTimeout(ctx, *duration)
+		runCtx, done = context.WithTimeout(ctx, *duration)
 		defer done()
 	}
-	return active.Run(ctx)
+	return runWithStats(runCtx, active, out, fs, *stats)
+}
+
+// Expand only the explicit placeholder using the same address chosen for
+// the tunnel. Keep the original hostname for HTTPS certificate validation.
+func ipsecRemoteID(configured string, gateway netip.Addr) string {
+	if configured == "%gateway" {
+		return gateway.String()
+	}
+	return configured
 }
 
 func ipsecSAMLPort(transport string, tcpPort, samlPort uint16) uint16 {
