@@ -39,14 +39,14 @@ Usage: fortivpn ipsec connect [gateway] --remote-id ID [options]
   --saml[=BOOL]        Authenticate with SAML through the browser
   --saml-port PORT     SAML HTTPS port (default TCP port with TCP, otherwise 1001)
   --saml-insecure      Skip SAML gateway certificate verification (testing only)
-  --browser BROWSER    SAML browser (system browser in bundled macOS builds)
+  --browser BROWSER    SAML browser (system browser in bundled builds)
   --socket PATH        Use an existing dedicated strongSwan VICI socket
                        --socket= clears a configured path and restores automatic mode
   --ip-mode MODE       ipv4 or dual (default ipv4)
   --timeout DURATION   Setup deadline (default 30s, or 5m with SAML)
   --duration DURATION  Disconnect after this interval (default until Ctrl-C)
 ` + statsHelp + `The selected configuration supplies gateway, credentials and IPsec connection defaults.
-With no socket, bundled macOS builds manage charon automatically (sudo required).
+With no socket, bundled builds manage charon automatically (sudo required).
 Other builds use /var/run/charon.vici.
 Routes are obtained from the traffic selectors negotiated with the gateway.
 The daemon owns routes and addresses. Disable resolve, osx-attr and updown plugins.

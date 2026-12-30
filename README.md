@@ -7,9 +7,9 @@ can create a native TUN interface to forward the allocated IPv4 and/or IPv6 traf
 ## Requirements
 
 - Go 1.27.1 or later to build from source.
-- For a standalone macOS IPsec build, use `make macos-ipsec` on macOS.
-  The resulting executable includes strongSwan and libcrypto. See the
-  [native build instructions](docs/ipsec-macos-tcp.md#build-macos).
+- Release binaries include strongSwan and libcrypto. Build natively with
+  [`make macos-ipsec`](docs/ipsec-macos-tcp.md#build-macos) on macOS or
+  [`make linux-ipsec`](#build-on-linux) on Linux. A plain `go build` uses an external daemon.
 - macOS or Linux (Ubuntu 22.04+) for `sslvpn connect` and `debug tun create`.
 - On Ubuntu, the `iproute2` package and the `/dev/net/tun` device must be
   available (both are normally present on a standard installation).
@@ -29,26 +29,56 @@ is `/usr/local/bin/fortivpn`. For a user-local installation, run
 `INSTALL_DIR="$HOME/.local/bin" bash install-fortivpn.sh` and make sure
 `$HOME/.local/bin` is on your `PATH`. Run the installer again to update.
 
+## Build on Linux
+
+With Go installed, run the following on Ubuntu 22.04 or later (amd64 or arm64).
+
+```sh
+sudo apt-get update
+sudo apt-get install -y build-essential libssl-dev bzip2 patch perl curl ca-certificates python3
+make linux-ipsec
+go test -tags fortivpn_embedded ./...
+```
+
+The client at `.local/ipsec/fortivpn` contains a private charon executable
+and its plugins. No strongSwan service or separate OpenSSL installation is
+required. Linux release builds target glibc 2.35 or later. The embedded
+daemon needs root, an executable `/tmp`, access to `/dev/net/tun` and
+available UDP ports 15000 and 4500. In containers, allow `NET_ADMIN` and
+pass the TUN device. Linux leaves system DNS unchanged in automatic mode.
+
 ## Continuous integration builds
 
 GitHub Actions runs formatting, vet, race-enabled tests and native tests.
-The macOS ARM64 job builds the embedded daemon on macOS. Linux binaries
-for amd64 and arm64 use an external daemon for IPsec. Archives and SHA-256
-checksums are available for 14 days in the workflow's **Artifacts** section.
+Each macOS ARM64, Linux amd64 and Linux arm64 runner builds its own daemon
+and tests the private VICI socket. Archives and SHA-256 checksums are
+available for 14 days in the workflow's **Artifacts** section.
 
 ## Releases
 
-Pushing a tag whose name starts with `v` runs the release workflow. After the
-tests pass, GitHub publishes macOS ARM64 and Linux amd64 and arm64 binaries
-with SHA-256 checksums.
+To test packaging locally after `make linux-ipsec` or `make macos-ipsec`,
+run `./scripts/package-release.sh v0.3.0-local`. It reads the platform
+from the built executable and writes an archive and checksum under
+`.local/release/`. This command does not create a tag or publish files.
+
+After merging the changes and checking CI on `main`, choose an unused
+version. The following example tags the latest commit on the remote branch.
 
 ```sh
-git tag v0.1.0
-git push origin v0.1.0
+git fetch origin main --tags
+git tag -a v0.3.0 origin/main -m "Release v0.3.0"
+git push origin refs/tags/v0.3.0
 ```
 
-The workflow can also be started manually from the **Actions** page for an
-existing tag.
+The [Release workflow](https://github.com/Filippo125/fortivpn-go/actions/workflows/release.yml)
+runs on tags starting with `v`. After all three native builds and tests pass,
+it publishes one `.tar.gz` and a matching `.sha256` for each of
+`darwin_arm64`, `linux_amd64` and `linux_arm64`. Each archive contains
+`fortivpn`, `README.md`, `LICENSE` and `THIRD-PARTY.txt`.
+
+To retry an existing tag, rerun its workflow in Actions. The publish step
+replaces matching assets when the release already exists. The installer
+selects the latest stable release automatically.
 
 ## Configuration file
 
@@ -397,7 +427,7 @@ General Public License v3.0. See [LICENSE](LICENSE).
 
 ## IPsec sperimentale
 
-Su macOS il binario prodotto da `make macos-ipsec` incorpora strongSwan.
+Le build `make macos-ipsec` e `make linux-ipsec` incorporano strongSwan.
 Ometti `socket` dal profilo per avviare e arrestare automaticamente il
 daemon privato. Per ignorare un percorso già salvato usa `--socket=`.
 
@@ -408,7 +438,7 @@ sudo ./.local/ipsec/fortivpn connect company/lab
 Il client verifica il daemon prima del login SAML. Ctrl-C chiude il tunnel,
 arresta il processo e rimuove i file temporanei. Un percorso `socket`
 esplicito seleziona un daemon esterno. Le build ottenute con il solo
-`go build` e quelle Linux richiedono un daemon dedicato già avviato.
+`go build` richiedono un daemon dedicato già avviato.
 
 È disponibile `fortivpn ipsec connect`, basato su un daemon strongSwan dedicato
 controllato tramite VICI. Il prototipo Linux supporta il profilo di laboratorio

@@ -1,4 +1,4 @@
-//go:build !darwin || !fortivpn_embedded
+//go:build (!darwin && !linux) || !fortivpn_embedded
 
 package embedded
 

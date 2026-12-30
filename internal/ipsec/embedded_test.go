@@ -1,4 +1,4 @@
-//go:build fortivpn_embedded
+//go:build fortivpn_embedded && (darwin || linux)
 
 package ipsec
 
@@ -11,11 +11,11 @@ import (
 	"github.com/Filippo125/fortivpn-go/internal/ipsec/embedded"
 )
 
-// This opt-in test creates an empty utun and checks the daemon over its
+// This opt-in test creates an empty tunnel interface and checks the daemon over its
 // private VICI socket. It never loads credentials or contacts a VPN gateway.
 func TestEmbeddedCharonVICI(t *testing.T) {
 	if os.Getenv("FORTIVPN_TEST_EMBEDDED") != "1" {
-		t.Skip("requires explicit opt-in and root for utun")
+		t.Skip("requires explicit opt-in and root for the tunnel interface")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
