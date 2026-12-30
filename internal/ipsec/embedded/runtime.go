@@ -1,4 +1,4 @@
-// Package embedded manages the private strongSwan process bundled on macOS.
+// Package embedded manages the private strongSwan process bundled on macOS and Linux.
 package embedded
 
 import (
@@ -35,9 +35,9 @@ func Start(ctx context.Context) (*Daemon, error) {
 		return nil, errors.New("this build does not include strongSwan")
 	}
 	if os.Geteuid() != 0 {
-		return nil, errors.New("embedded strongSwan requires sudo to create macOS tunnel interfaces and routes")
+		return nil, errors.New("embedded strongSwan requires sudo to create tunnel interfaces and routes")
 	}
-	return launch(ctx, image, "/private/tmp")
+	return launch(ctx, image, "/tmp")
 }
 
 // No inherited plugin directories, OpenSSL providers, or system config.

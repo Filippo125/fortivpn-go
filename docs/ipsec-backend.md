@@ -8,9 +8,9 @@ Il primo backend Go è implementato in `internal/ipsec`. Il comando utente
 istanze senza `protocol` continuano a usare SSL-VPN.
 
 Il prototipo Linux ha superato autenticazione PSK + EAP-MSCHAPv2, allocazione
-IPv4/IPv6, NAT-T e traffico verso il FortiGate di laboratorio. Su macOS
-la [build con strongSwan incorporato](ipsec-macos-tcp.md) avvia un daemon
-privato per connessione e lo termina alla disconnessione.
+IPv4/IPv6, NAT-T e traffico verso il FortiGate di laboratorio. Le build per
+[macOS](ipsec-macos-tcp.md) e [Linux](../README.md#build-on-linux) avviano
+un daemon incorporato per connessione e lo terminano alla disconnessione.
 
 ## Scelta del backend
 
@@ -51,7 +51,11 @@ un daemon `charon` dedicato tramite socket Unix. Non implementa IKE o ESP.
 
 strongSwan è distribuito sotto GPL-2.0-or-later; govici usa MIT. Il laboratorio
 installa strongSwan dai pacchetti Alpine e comunica con il processo separato.
-La build macOS incorpora il processo e richiede sudo per creare utun e rotte.
+Le build con daemon incorporato richiedono sudo per creare il tunnel e le rotte.
+Su Linux `kernel-netlink` gestisce la rete e `kernel-libipsec` elabora ESP
+in spazio utente tramite TUN. La patch `0007-linux-preserve-xfrm-timeout.patch`
+evita che il daemon modifichi il timeout XFRM globale del sistema.
+Le patch per utun e PF_ROUTE si applicano solo a macOS.
 
 ## Uso
 
@@ -114,8 +118,8 @@ non attendibili è disponibile `--saml-insecure`; non usarlo in produzione.
 fortivpn connect ipsec-lab --config /percorso/privato/fortivpn.yaml
 ```
 
-`--socket` seleziona un daemon esterno. Se omesso, la build macOS con
-strongSwan incorporato gestisce il socket privato e le altre build usano
+`--socket` seleziona un daemon esterno. Se omesso, le build Linux e macOS con
+strongSwan incorporato gestiscono un socket privato. Le altre build usano
 `/var/run/charon.vici`. `--socket=` annulla un percorso salvato. `--timeout`
 limita il setup (default 30s). `--duration 30s` disconnette automaticamente
 30 secondi dopo il setup; altrimenti la sessione dura fino a Ctrl-C/SIGTERM.

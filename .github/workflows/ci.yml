@@ -72,7 +72,7 @@ jobs:
     needs:
       - quality
       - platform-tests
-    runs-on: ${{ matrix.goos == 'darwin' && 'macos-latest' || 'ubuntu-latest' }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -80,24 +80,19 @@ jobs:
         include:
           - goos: darwin
             goarch: arm64
+            runner: macos-latest
             binary: fortivpn-darwin-arm64
             archive: fortivpn-darwin-arm64.tar.gz
           - goos: linux
             goarch: amd64
+            runner: ubuntu-22.04
             binary: fortivpn-linux-amd64
             archive: fortivpn-linux-amd64.tar.gz
           - goos: linux
             goarch: arm64
+            runner: ubuntu-22.04-arm
             binary: fortivpn-linux-arm64
             archive: fortivpn-linux-arm64.tar.gz
-#          - goos: windows
-#            goarch: amd64
-#            binary: fortivpn-windows-amd64.exe
-#            archive: fortivpn-windows-amd64.zip
-#          - goos: windows
-#            goarch: arm64
-#            binary: fortivpn-windows-arm64.exe
-#            archive: fortivpn-windows-arm64.zip
 
     steps:
       - name: Check out repository
@@ -109,41 +104,24 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           cache: true
 
-      - name: Build and verify standalone macOS client
-        if: matrix.goos == 'darwin'
+      - name: Install Linux build dependencies
+        if: matrix.goos == 'linux'
         run: |
-          make macos-ipsec
-          go test -tags fortivpn_embedded -count=1 ./...
-          go test -tags fortivpn_embedded -c -o .local/ipsec/embedded.test ./internal/ipsec
-          sudo -n env FORTIVPN_TEST_EMBEDDED=1 .local/ipsec/embedded.test -test.run '^TestEmbeddedCharonVICI$' -test.v
-          go test -c -o .local/ipsec/dns.test ./internal/vpndns
-          sudo -n env FORTIVPN_TEST_DNS=1 .local/ipsec/dns.test -test.run '^TestMacOSSessionResolver$' -test.v
+          sudo apt-get update
+          sudo apt-get install -y build-essential libssl-dev bzip2 patch perl
 
-      - name: Build binary
-        if: matrix.goos != 'darwin'
-        env:
-          BINARY: ${{ matrix.binary }}
-          CGO_ENABLED: "0"
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-        run: go build -trimpath -o "dist/${BINARY}" ./cmd/fortivpn
+      - name: Build and verify standalone client
+        run: ./scripts/check-embedded.sh "${{ matrix.goos }}" "${{ matrix.goarch }}"
 
       - name: Package binary and checksum
         env:
           ARCHIVE: ${{ matrix.archive }}
           BINARY: ${{ matrix.binary }}
-          TARGET_OS: ${{ matrix.goos }}
         run: |
-          if [[ "${TARGET_OS}" == "darwin" ]]; then
-            mkdir -p dist
-            cp .local/ipsec/fortivpn "dist/${BINARY}"
-            cp .local/ipsec/THIRD-PARTY.txt LICENSE dist/
-            tar -C dist -czf "dist/${ARCHIVE}" "${BINARY}" THIRD-PARTY.txt LICENSE
-          elif [[ "${TARGET_OS}" == "windows" ]]; then
-            (cd dist && zip -q "${ARCHIVE}" "${BINARY}")
-          else
-            tar -C dist -czf "dist/${ARCHIVE}" "${BINARY}"
-          fi
+          mkdir -p dist
+          cp .local/ipsec/fortivpn "dist/${BINARY}"
+          cp .local/ipsec/THIRD-PARTY.txt LICENSE dist/
+          COPYFILE_DISABLE=1 tar -czf "dist/${ARCHIVE}" -C dist "${BINARY}" THIRD-PARTY.txt LICENSE
           (cd dist && shasum -a 256 "${ARCHIVE}" > "${ARCHIVE}.sha256")
 
       - name: Upload binary
